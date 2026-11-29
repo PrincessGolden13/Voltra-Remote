@@ -2,12 +2,15 @@
 
 ## November 29 v0.4.30 Twin Auto Load and Live presentation
 
-The native-replay mocks cover the reported 2003/15 to 2003/14 to A003/14
+The protocol mocks cover the reported 2003/15 to 2003/14 to A003/14
 sequence, actual rep start, terminal rest or unload, and subsequent sets.
-Eight display-context cases passed. A003 remains an unknown control state.
+Nine display-context cases passed. A003 remains an unknown control state.
 Three countdown cases passed, including the idle-probe miss, exact fresh
 readback, repeated phase observations, restarts and a bounded response-free
 path.
+
+At 360, 466 and 480 px, 60 focused LVGL cases passed 2,337 assertions and
+222 previous guidance and Direct Load cases passed 2,778 assertions.
 
 Six focused Twin trace cases, 31 existing physical-session mock scenarios
 and the captured B4/trace regression passed. The report can hold the new
