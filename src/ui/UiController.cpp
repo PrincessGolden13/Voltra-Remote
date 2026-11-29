@@ -186,8 +186,9 @@ void UiController::updateScale(int selected, int maximum, const std::string& suf
     const bool weightScale = page_ == Screen::Main || (page_ == Screen::Drops && draftDrops_.mode == DropMode::Stairs) ||
         ((page_ == Screen::Magic || page_ == Screen::Eccentric) && !draftPercent_);
     const int unitTicks = weightScale ? ticksPerUnit(app_.report().unit) : 1;
+    const bool twinStairs=negative && page_==Screen::Drops && app_.report().twin;
     const auto signature=std::to_string(maximum)+":"+std::to_string(negative)+":"+
-        std::to_string(weightScale)+":"+std::to_string(unitTicks);
+        std::to_string(weightScale)+":"+std::to_string(unitTicks)+":"+std::to_string(twinStairs);
     // An overlapping landmark is intentionally blank. Recreating then hiding
     // its text every loop invalidates the whole panel even when nothing changed.
     if(signature==scaleSignature_) return;
@@ -201,7 +202,10 @@ void UiController::updateScale(int selected, int maximum, const std::string& suf
         while (landmarks.size() > 1 && maximum-landmarks.back() < maximum*0.12) landmarks.pop_back();
         landmarks.push_back(maximum);
     }
-    if(negative) landmarks = {-maximum,-maximum/2,0,maximum/2,maximum};
+    if(negative) {
+        landmarks = {-maximum,-maximum/2,0,maximum/2,maximum};
+        if(twinStairs) landmarks.resize(3);
+    }
     for (size_t i=0;i<7;++i) {
         if(i >= landmarks.size()) { value(scaleLabels_[i], ""); continue; }
         const int n=landmarks[i];
@@ -563,7 +567,7 @@ void UiController::readTouch() {
     lv_indev_read(touch_);
 }
 bool UiController::saveDropsOnly(const TrainingReport& r) const {
-    return app_.fresh() && r.twin && !r.liveWeightSupported;
+    return app_.fresh() && r.twin && draftDrops_.mode==DropMode::RestPause;
 }
 void UiController::navigate(Screen page) {
     const auto previous = rebuild_ ? next_ : page_;
@@ -605,7 +609,11 @@ void UiController::navigate(Screen page) {
             for (int i = 0; i < 3; ++i) if (r.magicSupported[i]) { draftMode_ = MagicMode(i); break; }
         draftValue_ = amount.value;
     }
-    if (page == Screen::Drops) { draftDrops_ = app_.drops(); dropField_ = 1; }
+    if (page == Screen::Drops) {
+        draftDrops_ = app_.drops();
+        if(app_.report().twin) draftDrops_.step=std::min(0,draftDrops_.step);
+        dropField_ = 1;
+    }
 }
 void UiController::act(int action, const std::string& id, bool held) {
     if(batteryAlertDialog_ && action!=Unload) return;
@@ -1184,8 +1192,10 @@ void UiController::rotate(int delta) {
         edited(); return;
     }
     if (draftDrops_.mode == DropMode::Stairs) {
-        const int amount=std::clamp(draftDrops_.step+delta,-editMaximum(),editMaximum());
-        draftDrops_.step=(amount<0 ? -1 : 1)*weightTicksDown(app_.report(),std::abs(amount));
+        const auto r=app_.report();
+        const int maximum=editMaximum();
+        const int amount=std::clamp(draftDrops_.step+delta,-maximum,r.twin ? 0 : maximum);
+        draftDrops_.step=(amount<0 ? -1 : 1)*weightTicksDown(r,std::abs(amount));
     }
     else if (dropField_ == 0) draftDrops_.drops = std::clamp(draftDrops_.drops+delta, 0, 9);
     else if (dropField_ == 1) draftDrops_.percent = std::clamp(draftDrops_.percent+delta, 0, 80);
@@ -1263,7 +1273,7 @@ void UiController::update() {
         // Recipe selection is local intent, independent of countdown/readiness.
         // Keep its values visible; amber distinguishes waiting from executable.
         const bool dropsActive = d.enabled;
-        const uint32_t dropColor=dropsActive ? (r.liveWeightSupported ? bright : amber) : muted;
+        const uint32_t dropColor=dropsActive ? (TrainingApplication::dropModeSupported(r,d.mode) ? bright : amber) : muted;
         color(tiles_[2], dropColor);
         for (auto* step : stairs_) {
             if (d.mode == DropMode::RestPause) lv_obj_add_flag(step, LV_OBJ_FLAG_HIDDEN);
@@ -1310,10 +1320,15 @@ void UiController::update() {
         lv_obj_remove_flag(status_,LV_OBJ_FLAG_CLICKABLE);
     else lv_obj_add_flag(status_,LV_OBJ_FLAG_CLICKABLE);
     if (page_ == Screen::Drops) {
-        const bool unavailableInTwin=saveDropsOnly(r);
-        value(dropsCommitLabel_,unavailableInTwin ? "Save" : "Apply");
-        const bool showEditorStatus=app_.fresh() && !r.loaded && !r.autoLoadArmed && !app_.pending() && app_.message().empty();
-        if(showEditorStatus && unavailableInTwin) value(status_,"Drops unavailable in Twin");
+        const bool saveOnly=saveDropsOnly(r);
+        const bool unavailableInTwin=r.twin && !TrainingApplication::dropModeSupported(r,draftDrops_.mode);
+        value(dropsCommitLabel_,saveOnly ? "Save" : "Apply");
+        const auto& feedback=app_.message();
+        const bool previousDropRefusal=r.twin && (feedback=="Controls unavailable" || feedback=="RP unavailable");
+        const bool showEditorStatus=app_.fresh() && !r.loaded && !r.autoLoadArmed && !app_.pending() &&
+            (feedback.empty() || previousDropRefusal);
+        if(showEditorStatus && (unavailableInTwin || previousDropRefusal))
+            value(status_,unavailableInTwin ? (saveOnly ? "RP unavailable" : "Controls unavailable") : "");
         for (int i=0; i<2; ++i) {
             glow(choice_[i], accent(), int(draftDrops_.mode) == i);
             color(choice_[i], int(draftDrops_.mode) == i ? bright : muted);

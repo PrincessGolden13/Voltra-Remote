@@ -1,5 +1,30 @@
 # Validation status and pending tests
 
+## November 29 v0.4.31 Live rest and dropsets
+
+The standalone physical-session mock replay uses the reported AA81
+return-to-idle ordering, including an idle sample still retracting. It
+qualifies a single endpoint after settling, writes one base change and
+checks direct readback. The 60-scenario endpoint matrix also covers motion
+reversal, stale context, rest, invalid sensors and repeated notifications.
+The 20 paired mock scenarios use the captured adjacent counts, both
+same-batch marker orders, a slow return, both cable positions and velocities,
+stationary settlement, two consecutive readbacks, minimum movement and
+scope guards, reconnect and exact combined KG increments. They record zero
+motor and accessory writes in automatic drops.
+
+Rest-Pause checks cover a hold measured from samples, a gap arriving
+between app ticks, rearming after new movement, and refusal/readback
+feedback. Twenty-eight app scenarios pass, including Twin readback-gated
+continuation across a new statistics segment. The Live label and Twin
+Stairs editor checks use actual LVGL
+at 360, 466 and 480 px. The Twin rest event clears the measured reading
+and returns to Adjust in the same UI tick.
+
+Tests are offline. Resistance changes on the owner's VOLTRAs, Twin cable
+park before AA80 rest, and the existing-pair phone recovery sequence remain
+unverified. [Protocol and report evidence](DROPS_AND_LIVE_REST_2026_11_29.md)
+
 ## November 29 v0.4.30 measured Live force, Twin Auto Load and set transitions
 
 Fourteen protocol cadence cases passed and processed 3,360 timed

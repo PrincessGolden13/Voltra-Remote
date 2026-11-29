@@ -17,6 +17,7 @@ namespace voltra {
 namespace {
 constexpr size_t maximumReportBytes=12*1024,maximumContextBytes=2048,maximumResponseBytes=1024;
 constexpr size_t maximumTraceEvents=11;
+constexpr size_t maximumSummaryEvents=2;
 // IDF 4.4 limits an NVS string to 4000 bytes including the terminator. A
 // bounded blob permits larger reports and leaves the legacy string readable.
 constexpr char pendingReportKey[]="pending-v2",legacyReportKey[]="pending";
@@ -194,6 +195,10 @@ void Esp32DebugReports::begin() {
 }
 bool Esp32DebugReports::submit(const std::vector<EventLog::Event>& events,const std::string& context,
                               const std::vector<EventLog::Event>& bleTrace) {
+    return submit(events,context,bleTrace,{});
+}
+bool Esp32DebugReports::submit(const std::vector<EventLog::Event>& events,const std::string& context,
+                              const std::vector<EventLog::Event>& bleTrace,const std::vector<EventLog::Event>& summaries) {
     if(active_) return false;
     if(!payload_.empty()) {set(ReportPhase::Queued,"Previous report saved. Waiting for Wi-Fi.");return true;}
     uint8_t random[16];esp_fill_random(random,sizeof(random));id_=hex(random,sizeof(random));
@@ -201,16 +206,23 @@ bool Esp32DebugReports::submit(const std::vector<EventLog::Event>& events,const 
     payload_="{\"schema\":1,\"id\":"+EventLog::quote(id_)+",\"firmware\":\"" VOLTRA_VERSION "\"";
     const auto contextField=",\"context\":"+EventLog::quote(reportContext);
     const auto traceCount=std::min(bleTrace.size(),maximumTraceEvents);
-    // Put an explicitly requested trace first so the bounded inbox preview
-    // exposes it. Ordinary reports retain their original JSON field order.
-    if(!traceCount) payload_+=contextField;
+    const auto summaryCount=std::min(summaries.size(),maximumSummaryEvents);
+    const auto priorityCount=summaryCount+traceCount;
+    // Numeric connection/drop summaries precede optional raw BLE tracing so
+    // a bounded inbox preview retains the actual result even with trace off.
+    // Legacy calls without summaries keep their original JSON byte order.
+    if(!priorityCount) payload_+=contextField;
     payload_+=",\"events\":[";
-    for(size_t i=0;i<traceCount;++i) {
+    for(size_t i=0;i<summaryCount;++i) {
         if(i) payload_+=',';
+        payload_+=encodeEvent(summaries[i]);
+    }
+    for(size_t i=0;i<traceCount;++i) {
+        if(summaryCount || i) payload_+=',';
         payload_+=encodeEvent(bleTrace[i]);
     }
-    const auto tail=traceCount ? "]"+contextField+"}" : std::string("]}");
-    const auto eventLimit=EventLog::capacity-traceCount;
+    const auto tail=priorityCount ? "]"+contextField+"}" : std::string("]}");
+    const auto eventLimit=EventLog::capacity-priorityCount;
     const auto start=events.size()>eventLimit ? events.size()-eventLimit : 0;
     // Select newest first using the encoded length, including separators and
     // the closing brackets. Then serialize in chronological order.
@@ -219,14 +231,14 @@ bool Esp32DebugReports::submit(const std::vector<EventLog::Event>& events,const 
     size_t reportSize=payload_.size()+tail.size();
     for(size_t i=events.size();i>start;--i) {
         auto item=encodeEvent(events[i-1]);
-        const size_t size=item.size()+size_t(traceCount || !encoded.empty());
+        const size_t size=item.size()+size_t(priorityCount || !encoded.empty());
         if(size>maximumReportBytes-reportSize) break;
         reportSize+=size;
         encoded.push_back(std::move(item));
     }
     payload_.reserve(reportSize);
     for(auto item=encoded.rbegin();item!=encoded.rend();++item) {
-        if(traceCount || item!=encoded.rbegin()) payload_+=',';
+        if(priorityCount || item!=encoded.rbegin()) payload_+=',';
         payload_+=*item;
     }
     payload_+=tail;

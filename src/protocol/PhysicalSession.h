@@ -171,6 +171,51 @@ private:
     std::optional<TwinMeasuredForceContext> twinMeasuredForceContext() const;
     void observeTwinMeasuredForce(int localTenthsLb,int peerTenthsLb);
     void clearTwinMeasuredForce();
+    // Twin Stairs uses its own exact AA81 pair and AA82 return evidence. It
+    // never promotes display force, Auto presentation or B4 counters to a rep.
+    struct TwinStairsContext {
+        int64_t motor,unit,base;
+        uint64_t topology;
+        bool operator==(const TwinStairsContext& other) const {
+            return motor==other.motor && unit==other.unit && base==other.base && topology==other.topology;
+        }
+    };
+    struct TwinStairsRep {
+        int set;uint32_t rep;
+        bool operator==(const TwinStairsRep& other) const {return set==other.set && rep==other.rep;}
+    };
+    struct TwinStairsMotion {
+        TwinStairsRep count;
+        uint8_t phase;
+        int position,peerPosition,velocity,peerVelocity;
+        uint64_t at;
+        TwinStairsContext context;
+    };
+    struct TwinStairsProgress {TwinStairsRep count;uint64_t pullAt;TwinStairsContext context;};
+    struct TwinStairsReturn {TwinStairsRep count;uint64_t at;TwinStairsContext context;};
+    struct TwinStairsSettlement {TwinStairsRep count;uint64_t at;TwinStairsContext context;};
+    struct TwinStairsWindow {
+        TwinStairsRep count;
+        int position,peerPosition;
+        uint64_t at;
+        TwinStairsContext context;
+    };
+    std::optional<TwinStairsMotion> twinStairsMotion_;
+    std::optional<TwinStairsProgress> twinStairsProgress_;
+    std::optional<TwinStairsReturn> twinStairsReturn_;
+    std::optional<TwinStairsSettlement> twinStairsSettlement_;
+    std::optional<TwinStairsWindow> twinStairsWindow_,twinStairsIntent_;
+    bool twinStairsDispatched_=false;
+    std::optional<TwinStairsRep> twinStairsCompleted_;
+    uint64_t twinStairsMotionRevision_=0,twinStairsRepRevision_=0,twinStairsRepAt_=0;
+    bool pairedStairsSupported() const;
+    std::optional<TwinStairsContext> twinStairsContext() const;
+    bool twinStairsWindowCurrent(const TwinStairsWindow&) const;
+    void clearTwinStairsBoundary();
+    void observeTwinStairsMotion(const Frame&);
+    void observeTwinStairsReturn(const Frame&);
+    void completeTwinStairsEndpoint();
+    TransportResult setTrainingImpl(const TrainingSettings&,bool twinStairs);
     void clearTwinDisplayTelemetry();
     unsigned twinB4CounterFrames_=0,twinAa81Seen_=0,twinAa81Decoded_=0;
     size_t twinAa81LastBytes_=0;
@@ -199,6 +244,8 @@ private:
     std::optional<PullMarker> lastPullMarker_;
     struct ReturnBoundary { int set; uint32_t rep; bool sawReturn, adjacentPull; int64_t motor,unit,base; };
     std::optional<ReturnBoundary> pendingReturn_;
+    struct RetractingReturn { int set,rep; uint64_t idleAt; };
+    std::optional<RetractingReturn> retractingReturn_;
     bool completedRepWindow_=false;
     int completedRepPosition_=0;
     uint32_t completedRep_=0;

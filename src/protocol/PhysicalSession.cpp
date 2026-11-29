@@ -150,7 +150,10 @@ PhysicalSession::PhysicalSession(BleTransport& transport,const std::array<uint8_
 void PhysicalSession::setSelectedAddress(std::string address) {
     const auto selected=parseDeviceAddress(address);
     if(selected!=selectedAddress_) standaloneForce_.reset();
-    if(selected!=selectedAddress_) clearTwinMeasuredForce();
+    if(selected!=selectedAddress_) {
+        if(twinStairsIntent_) cancelWrites("Drop stopped: connection changed");
+        clearTwinStairsBoundary();clearTwinMeasuredForce();
+    }
     if(primaryPeer_ && selected!=selectedAddress_) invalidatePrimaryRoute("VOLTRA identity changed; reconnect");
     selectedAddress_=selected;
 }
@@ -160,6 +163,7 @@ bool PhysicalSession::setReadOnlyProbe(bool enabled) {
     // own-matched primary. Per-command readiness remains independent.
     if(!enabled && connected_ && (!accepted_ || (!standalone() && !primaryTwinFresh()))) return false;
     cancelWrites("");standaloneForce_.reset();
+    clearTwinStairsBoundary();
     clearTwinMeasuredForce();
     readOnlyProbe_=enabled;
     updateReport();
@@ -212,6 +216,8 @@ void PhysicalSession::connectionChanged(bool connected) {
     intentBaseAccessories_.reset();
     deviceSet_.reset();deviceRep_.reset();completedSets_.reset();completedReps_.reset();
     clearTwinDisplayTelemetry();
+    twinStairsCompleted_.reset();twinStairsMotionRevision_=twinStairsRepRevision_=twinStairsRepAt_=0;
+    twinStairsIntent_.reset();twinStairsDispatched_=false;
     twinAa81Tails_={};
     twinB4CounterFrames_=twinAa81Seen_=twinAa81Decoded_=0;
     twinAa81LastBytes_=twinAa81LastProtocol_=0;
@@ -311,23 +317,177 @@ bool PhysicalSession::pairedManualWeightReady() const {
         now_-motionAt_<=motionFreshMs && std::abs(motionVelocity_)<=stationarySpeedMmPerSec &&
         std::abs(peerMotionVelocity_)<=stationarySpeedMmPerSec;
 }
+bool PhysicalSession::pairedStairsSupported() const {
+    const auto m=freshMotorMode();
+    // Albert c4f2884 permits Primary base-only edits in ordinary loaded 1/5.
+    // Steven 1c14860 routes Twin weight to 3e86 and excludes Twin from its
+    // motor reassertion. No Auto/unknown motor profile is admitted here.
+    return primaryTwinFresh() && controlContextReady() && m &&
+        (*m==0 || *m==4 || *m==1 || *m==5) && freshDirectMotorMode()==m &&
+        fresh(autoLoadStatus)==0 && fresh(mountLock)==securedMount &&
+        loadSafetyStatusSupported() && controlObservationsCurrent(true);
+}
+std::optional<PhysicalSession::TwinStairsContext> PhysicalSession::twinStairsContext() const {
+    const auto m=freshMotorMode();
+    if(!pairedStairsSupported() || !report_.loadStateKnown || !report_.loaded || report_.autoLoadArmed ||
+       (m!=1 && m!=5) || twinWorkoutPhase_!=TwinWorkoutPhase::InProgress || now_<=twinTopologyAt_) return {};
+    return TwinStairsContext{*fresh(motor),*fresh(unit),*fresh(base),twinTopologyAt_};
+}
+bool PhysicalSession::twinStairsWindowCurrent(const TwinStairsWindow& window) const {
+    const auto context=twinStairsContext();
+    return context && *context==window.context && twinStairsMotion_ &&
+        twinStairsMotion_->context==*context && twinStairsMotion_->count==window.count &&
+        twinStairsMotion_->phase==0 && now_>=window.at && now_-window.at<=motionFreshMs &&
+        now_>=twinStairsMotion_->at && now_-twinStairsMotion_->at<=motionFreshMs &&
+        std::abs(twinStairsMotion_->velocity)<=stationarySpeedMmPerSec &&
+        std::abs(twinStairsMotion_->peerVelocity)<=stationarySpeedMmPerSec &&
+        std::abs(twinStairsMotion_->position-window.position)<=automaticWindowDriftMm &&
+        std::abs(twinStairsMotion_->peerPosition-window.peerPosition)<=automaticWindowDriftMm;
+}
+void PhysicalSession::clearTwinStairsBoundary() {
+    twinStairsMotion_.reset();twinStairsProgress_.reset();twinStairsReturn_.reset();
+    twinStairsSettlement_.reset();twinStairsWindow_.reset();
+}
+void PhysicalSession::completeTwinStairsEndpoint() {
+    const auto context=twinStairsContext();
+    if(!context || !twinStairsSettlement_ || !twinStairsProgress_ || !twinStairsReturn_ || !twinStairsMotion_) return;
+    const auto& settlement=*twinStairsSettlement_;
+    const auto& motion=*twinStairsMotion_;
+    if(!(settlement.context==*context) || !(twinStairsProgress_->context==*context) ||
+       !(twinStairsReturn_->context==*context) || !(motion.context==*context) ||
+       !(settlement.count==twinStairsProgress_->count) || !(settlement.count==twinStairsReturn_->count) ||
+       !(settlement.count==motion.count) || motion.phase!=0 ||
+       now_<settlement.at || now_-settlement.at>motionFreshMs ||
+       now_<twinStairsReturn_->at || twinStairsReturn_->at<twinStairsProgress_->pullAt ||
+       now_<motion.at || now_-motion.at>motionFreshMs ||
+       std::abs(motion.velocity)>stationarySpeedMmPerSec || std::abs(motion.peerVelocity)>stationarySpeedMmPerSec) return;
+    twinStairsWindow_=TwinStairsWindow{motion.count,motion.position,motion.peerPosition,now_,*context};
+    twinStairsCompleted_=motion.count;twinStairsRepAt_=now_;++twinStairsRepRevision_;
+    twinStairsProgress_.reset();twinStairsReturn_.reset();twinStairsSettlement_.reset();
+    diagnostic("Twin rep endpoint set="+std::to_string(motion.count.set)+" rep="+std::to_string(motion.count.rep));
+}
+void PhysicalSession::observeTwinStairsReturn(const Frame& f) {
+    const auto& p=f.payload;
+    if(f.type!=0x04 || p.size()!=61 || p[0]!=0x82 || p[1]!=0x3b) return;
+    const auto context=twinStairsContext();
+    // AA82 return is a marker, not an endpoint. Require a pull from this
+    // uninterrupted paired stream before accepting its exact reported count.
+    if(!context || (p[2]!=1 && p[2]!=2)) {
+        if(twinStairsIntent_) cancelWrites("Drop stopped: rep unavailable");
+        clearTwinStairsBoundary();return;
+    }
+    if(p[2]==1) {
+        if(twinStairsIntent_) cancelWrites("Drop stopped: movement resumed");
+        twinStairsWindow_.reset();twinStairsReturn_.reset();twinStairsSettlement_.reset();return;
+    }
+    const TwinStairsRep count{u16(p,4),uint32_t(u16(p,6))};
+    const auto* endpoint=twinStairsIntent_ ? &*twinStairsIntent_ : twinStairsWindow_ ? &*twinStairsWindow_ : nullptr;
+    if(endpoint && !(endpoint->count==count)) {
+        if(twinStairsIntent_) cancelWrites("Drop stopped: rep changed");
+        clearTwinStairsBoundary();return;
+    }
+    if(count.rep<1 || count.rep>10000 || !twinStairsProgress_ ||
+       !(twinStairsProgress_->context==*context) || !(twinStairsProgress_->count==count) ||
+       !twinStairsMotion_ || now_<twinStairsMotion_->at || now_-twinStairsMotion_->at>motionFreshMs) {
+        if(!endpoint) clearTwinStairsBoundary();
+        return;
+    }
+    twinStairsReturn_=TwinStairsReturn{count,now_,*context};
+    completeTwinStairsEndpoint();
+}
+void PhysicalSession::observeTwinStairsMotion(const Frame& f) {
+    const auto counters=decodeExtendedTwinCounters(f);
+    const auto context=twinStairsContext();
+    const auto& p=f.payload;
+    // Reuse the exact paired sensor contract (Albert c4f2884, protocol285-299),
+    // not a displayed sum. Both original triplets must be present and valid.
+    const bool sensors=counters && u16(p,11)!=0xffff && u16(p,13)!=0xffff &&
+        u16(p,46)!=0xffff && u16(p,48)!=0xffff &&
+        u16(p,11)<=maximumCableForceTenthsLb && u16(p,46)<=maximumCableForceTenthsLb &&
+        u16(p,11)+u16(p,46)<=maximumCableForceTenthsLb;
+    if(!context || !sensors) {
+        if(twinStairsIntent_) cancelWrites("Drop stopped: paired motion unavailable");
+        clearTwinStairsBoundary();return;
+    }
+    TwinStairsMotion next{{counters->set,counters->rep},counters->phase,u16(p,13),u16(p,48),
+        int16_t(u16(p,15)),int16_t(u16(p,50)),now_,*context};
+    const auto previous=twinStairsMotion_;
+    const bool continuous=previous && previous->context==*context && now_>=previous->at &&
+        now_-previous->at<=motionFreshMs;
+    // Captures c3520b52/aef2014a: pull/transition carry n-1, then return and
+    // idle carry n. Only that adjacent advance within this observed pull can
+    // preserve progress; AA82 already reports n when return starts.
+    const bool adjacentReturn=continuous && twinStairsProgress_ &&
+        twinStairsProgress_->context==*context && twinStairsProgress_->count==next.count &&
+        previous->count.set==next.count.set && previous->count.rep+1==next.count.rep &&
+        (previous->phase==1 || previous->phase==2) && next.phase==3;
+    if(!continuous || (!(previous->count==next.count) && !adjacentReturn)) {
+        if(twinStairsIntent_) cancelWrites("Drop stopped: rep changed");
+        clearTwinStairsBoundary();
+    }
+    const bool stationary=std::abs(next.velocity)<=stationarySpeedMmPerSec &&
+        std::abs(next.peerVelocity)<=stationarySpeedMmPerSec;
+    if(twinStairsIntent_ && (next.phase!=0 || !stationary ||
+       !(next.count==twinStairsIntent_->count) ||
+       std::abs(next.position-twinStairsIntent_->position)>automaticWindowDriftMm ||
+       std::abs(next.peerPosition-twinStairsIntent_->peerPosition)>automaticWindowDriftMm))
+        cancelWrites("Drop stopped: movement resumed");
+    if(next.phase!=0) {
+        twinStairsWindow_.reset();
+        if(twinStairsSettlement_) {
+            twinStairsSettlement_.reset();twinStairsProgress_.reset();twinStairsReturn_.reset();
+        }
+    }
+    const TwinStairsRep expected{next.count.set,next.count.rep+(next.phase==1 || next.phase==2 ? 1u : 0u)};
+    const bool newCount=!twinStairsCompleted_ || expected.set>twinStairsCompleted_->set ||
+        (expected.set==twinStairsCompleted_->set && expected.rep>twinStairsCompleted_->rep);
+    if(next.phase==1) {
+        twinStairsWindow_.reset();twinStairsSettlement_.reset();
+        if(newCount && expected.rep<=10000 && (!twinStairsProgress_ || !(twinStairsProgress_->count==expected))) {
+            twinStairsReturn_.reset();
+            twinStairsProgress_=TwinStairsProgress{expected,now_,*context};
+        }
+    } else if(next.phase==2 && previous && previous->phase==3) {
+        twinStairsProgress_.reset();twinStairsReturn_.reset();twinStairsSettlement_.reset();
+    } else if(next.phase==0) {
+        // Some captured return->idle reports retain negative velocity while
+        // settling. Allow only this uninterrupted idle sequence for500ms;
+        // either outward channel, a different rep or another phase cancels it.
+        if(newCount && continuous && previous->count==next.count && previous->phase==3 &&
+           twinStairsProgress_ && twinStairsProgress_->count==next.count)
+            twinStairsSettlement_=TwinStairsSettlement{next.count,now_,*context};
+        if(twinStairsSettlement_ && (next.velocity>stationarySpeedMmPerSec || next.peerVelocity>stationarySpeedMmPerSec ||
+           !(twinStairsSettlement_->count==next.count) || !(twinStairsSettlement_->context==*context) ||
+           now_<twinStairsSettlement_->at || now_-twinStairsSettlement_->at>motionFreshMs)) {
+            twinStairsSettlement_.reset();twinStairsProgress_.reset();twinStairsReturn_.reset();
+        }
+        if(!twinStairsSettlement_) {twinStairsProgress_.reset();twinStairsReturn_.reset();}
+        if(twinStairsWindow_ && (!stationary || !(twinStairsWindow_->count==next.count) ||
+           std::abs(next.position-twinStairsWindow_->position)>automaticWindowDriftMm ||
+           std::abs(next.peerPosition-twinStairsWindow_->peerPosition)>automaticWindowDriftMm)) twinStairsWindow_.reset();
+    }
+    twinStairsMotion_=next;++twinStairsMotionRevision_;
+    if(next.phase==0) completeTwinStairsEndpoint();
+}
 void PhysicalSession::cancelWrites(const char* reason) {
     if(*reason) diagnostic(std::string("Control transaction stopped: ")+reason);
     waitingWrite_.reset();writes_.clear();target_.reset();status_=reason;
     singleAutoFollowup_=SingleAutoFollowup::None;
+    twinStairsIntent_.reset();twinStairsDispatched_=false;
     automaticWeightWindow_.reset();clearRepBoundary();
     targetClockPending_=targetImmediate_=false;
     liveIntent_.reset();liveBefore_.reset();intentBaseAccessories_.reset();
     intentUnit_.reset();intentInterpretation_.reset();intentMaximum_.reset();intentDisplay_.reset();unitSwitchAt_=0;commandFailed_=*reason!=0;
 }
 void PhysicalSession::clearRepBoundary() {
-    lastPullMarker_.reset();pendingReturn_.reset();completedRepWindow_=false;
+    lastPullMarker_.reset();pendingReturn_.reset();retractingReturn_.reset();completedRepWindow_=false;
 }
 bool PhysicalSession::automaticWeightWindowCurrent() const {
     if(!automaticWeightWindow_) return true;
     const auto& window=*automaticWeightWindow_;
     return !pairedMotion_ && !twinObserved_ && motionAt_ && now_>=motionAt_ && now_-motionAt_<=motionFreshMs &&
         deviceSet_==window.set && deviceRep_==window.rep && motionPhase_==window.phase &&
+        motionPosition_!=0xffff && motionForce_!=0xffff &&
         std::abs(motionVelocity_)<=stationarySpeedMmPerSec && std::abs(motionPosition_-window.position)<=automaticWindowDriftMm;
 }
 bool PhysicalSession::liveAccessoriesExpected() const {
@@ -424,6 +584,7 @@ void PhysicalSession::invalidatePrimaryRoute(const char* reason) {
     twinAa81Tails_={};
 }
 void PhysicalSession::clearTwinDisplayTelemetry() {
+    clearTwinStairsBoundary();
     clearTwinMeasuredForce();
     twinB4Counters_.reset();twinAa81Counters_.reset();
     twinRepPhase_.reset();twinWorkoutPhase_.reset();
@@ -436,7 +597,8 @@ void PhysicalSession::clearTwinMeasuredForce() {
 }
 std::optional<PhysicalSession::TwinMeasuredForceContext> PhysicalSession::twinMeasuredForceContext() const {
     if(readOnlyProbe_ || workoutExitCheck_ || !primaryTwinFresh() || now_<=twinTopologyAt_ || fresh(workout)!=1 ||
-       twinWorkoutPhase_==TwinWorkoutPhase::Unloaded || twinWorkoutPhase_==TwinWorkoutPhase::Unloading) return {};
+       twinWorkoutPhase_==TwinWorkoutPhase::Unloaded || twinWorkoutPhase_==TwinWorkoutPhase::Unloading ||
+       twinWorkoutPhase_==TwinWorkoutPhase::Resting) return {};
     const auto raw=fresh(motor),units=fresh(unit),weight=fresh(base);
     // A003 is only the already-observed post-Auto presentation. It does not
     // become a known control motor state, readiness or drop evidence here.
@@ -644,6 +806,8 @@ void PhysicalSession::notification(const std::string& uuid,const Bytes& bytes) {
             if(f.type==0x04 && f.sender==0x10 && f.receiver==0xaa && f.protocol>=0x10 && f.protocol<=0x12 && !pairedRuntime) {
                 pairedMotionUsableForEdit_=false;
                 clearTwinMeasuredForce();
+                if(twinStairsIntent_) cancelWrites("Drop stopped: paired motion unavailable");
+                clearTwinStairsBoundary();
             }
             if(accepted_ && f.receiver==0xaa) {
                 ++runtimeTargetFrames_;runtimeTargetSource_=f.protocol;runtimeTargetBytes_=f.payload.size();
@@ -899,6 +1063,25 @@ void PhysicalSession::apply(const Frame& f) {
     if(f.command==0xb4) {
         if(const auto sample=decodeTwinRuntime(f)) {
             observeTwinMeasuredForce(sample->localForceTenthsLb,sample->peerForceTenthsLb);
+            const bool usable=sample->localForceTenthsLb<=maximumCableForceTenthsLb &&
+                sample->peerForceTenthsLb<=maximumCableForceTenthsLb &&
+                sample->localForceTenthsLb+sample->peerForceTenthsLb<=maximumCableForceTenthsLb &&
+                sample->localPositionMm!=0xffff && sample->peerPositionMm!=0xffff;
+            if(!usable) {
+                if(twinStairsIntent_) cancelWrites("Drop stopped: paired motion unavailable");
+                clearTwinStairsBoundary();
+            } else if(twinStairsWindow_ || twinStairsIntent_) {
+                const auto& anchor=twinStairsIntent_ ? *twinStairsIntent_ : *twinStairsWindow_;
+                if((sample->setCount && sample->repCount &&
+                    (*sample->setCount!=anchor.count.set || *sample->repCount!=anchor.count.rep)) ||
+                   std::abs(sample->localVelocityMmPerSecond)>stationarySpeedMmPerSec ||
+                   std::abs(sample->peerVelocityMmPerSecond)>stationarySpeedMmPerSec ||
+                   std::abs(sample->localPositionMm-anchor.position)>automaticWindowDriftMm ||
+                   std::abs(sample->peerPositionMm-anchor.peerPosition)>automaticWindowDriftMm) {
+                    if(twinStairsIntent_) cancelWrites("Drop stopped: movement resumed");
+                    twinStairsWindow_.reset();
+                }
+            }
             if(primaryTwinFresh()) {
                 pairedMotion_=true;motionAt_=now_;++motionRevision_;
                 motionPosition_=sample->localPositionMm;motionVelocity_=sample->localVelocityMmPerSecond;
@@ -1104,6 +1287,8 @@ void PhysicalSession::apply(const Frame& f) {
             pair.first==accessoryDisplayPercent || pair.first==mountLock || pair.first==voidLock || pair.first==childLock ||
             pair.first==otaState || pair.first==maxForce || pair.first==twin || pair.first==remoteCoworker || pair.first==pairedDevice;
         if(changed && controlContext) {
+            if(twinStairsIntent_) cancelWrites("Drop stopped: device changed");
+            if(twinObserved_) clearTwinStairsBoundary();
             if(twinObserved_) clearTwinMeasuredForce();
             clearRepBoundary();
             if(automaticWeightWindow_) cancelWrites("Drop stopped: device changed");
@@ -1218,6 +1403,7 @@ void PhysicalSession::applyTelemetry(const Frame& f) {
             // Frame runtime offsets9/44 become payload offsets11/46 after
             // the81/42 prefix; no tail/target word is used as cable force.
             observeTwinMeasuredForce(u16(p,11),u16(p,46));
+            observeTwinStairsMotion(f);
             ++twinAa81Decoded_;
             if(displayContext) {
                 twinAa81Counters_=TimedTwinCounters{{counters->set,counters->rep},now_};
@@ -1246,7 +1432,8 @@ void PhysicalSession::applyTelemetry(const Frame& f) {
             // standalone control, drop and rest logic.
             const auto phase=p[4]<=uint8_t(TwinWorkoutPhase::Unloading)
                 ? std::optional<TwinWorkoutPhase>(static_cast<TwinWorkoutPhase>(p[4])) : std::nullopt;
-            if(phase==TwinWorkoutPhase::Unloaded || phase==TwinWorkoutPhase::Unloading) clearTwinMeasuredForce();
+            if(phase==TwinWorkoutPhase::Unloaded || phase==TwinWorkoutPhase::Unloading ||
+               (displayContext && phase==TwinWorkoutPhase::Resting)) clearTwinMeasuredForce();
             if(phase) ++twinAa80Decoded_;
             if(displayContext) {
                 if(phase!=TwinWorkoutPhase::InProgress || (twinWorkoutPhase_ && phase!=twinWorkoutPhase_)) {
@@ -1255,10 +1442,18 @@ void PhysicalSession::applyTelemetry(const Frame& f) {
                 }
                 if(phase!=twinWorkoutPhase_) diagnostic("Twin workout status="+std::to_string(p[4]));
                 twinWorkoutPhase_=phase;
+                if(phase!=TwinWorkoutPhase::InProgress) {
+                    if(twinStairsIntent_) cancelWrites("Drop stopped: set ended");
+                    clearTwinStairsBoundary();
+                }
                 if(phase==TwinWorkoutPhase::Unloaded || phase==TwinWorkoutPhase::Resting ||
                    phase==TwinWorkoutPhase::Unloading) twinAutoFirstRepPending_=false;
             }
+        } else if(p.size()==61 && p[0]==0x82 && p[1]==0x3b) {
+            observeTwinStairsReturn(f);
         } else if(!p.empty() && p[0]==0x81) {
+            if(twinStairsIntent_) cancelWrites("Drop stopped: paired motion unavailable");
+            clearTwinStairsBoundary();
             clearTwinMeasuredForce();twinIdleSince_.reset();
         }
         return;
@@ -1291,8 +1486,11 @@ void PhysicalSession::applyTelemetry(const Frame& f) {
                (!workoutStatus_ || *workoutStatus_==2) && !(repSet_==set && completedRep_==rep) &&
                (!pendingReturn_ || pendingReturn_->set!=set || pendingReturn_->rep!=rep)) {
                 completedRepWindow_=false;
+                const bool settling=retractingReturn_ && retractingReturn_->set==set && retractingReturn_->rep==rep &&
+                    now_>=retractingReturn_->idleAt && now_-retractingReturn_->idleAt<=motionFreshMs &&
+                    motionVelocity_<-stationarySpeedMmPerSec;
                 const bool returning=motionAt_ && now_>=motionAt_ && now_-motionAt_<=motionFreshMs &&
-                    motionPhase_==3 && deviceSet_==set && deviceRep_==rep;
+                    (motionPhase_==3 || settling) && deviceSet_==set && deviceRep_==rep;
                 const bool adjacentPull=lastPullMarker_ && lastPullMarker_->set==set &&
                     lastPullMarker_->rep+1==rep;
                 pendingReturn_=ReturnBoundary{set,rep,returning,adjacentPull,*m,*u,*w};
@@ -1333,14 +1531,33 @@ void PhysicalSession::applyTelemetry(const Frame& f) {
         }
         const bool continuous=motionAt_ && now_>=motionAt_ && now_-motionAt_<=motionFreshMs;
         const auto previousPhase=motionPhase_;
+        const bool sameRep=deviceSet_==p[3] && deviceRep_==rep;
+        const bool previousSensorsValid=motionPosition_!=0xffff && motionForce_!=0xffff;
         deviceSet_=p[3];deviceRep_=rep;telemetryAt_=motionAt_=now_;++motionRevision_;
         pairedMotion_=pairedMotionUsableForEdit_=false;peerMotionVelocity_=0;
         motionPhase_=p[2];motionForce_=u16(p,11);motionPosition_=u16(p,13);motionVelocity_=int16_t(u16(p,15));
-        if(f.type==0x04)
-            observeStandaloneForce(motionForce_!=0xffff && motionPosition_!=0xffff
-                ? std::optional<int>(motionForce_) : std::nullopt);
         const bool stationary=std::abs(motionVelocity_)<=stationarySpeedMmPerSec;
-        if(completedRepWindow_ && (!continuous || motionPhase_!=0 || !stationary ||
+        const bool sensorsValid=motionPosition_!=0xffff && motionForce_!=0xffff;
+        const bool returnedToIdle=continuous && sameRep && previousSensorsValid && previousPhase==3 && motionPhase_==0;
+        if(!continuous || !sameRep || motionPhase_!=0 || !sensorsValid || motionVelocity_>stationarySpeedMmPerSec ||
+           (retractingReturn_ && (now_<retractingReturn_->idleAt || now_-retractingReturn_->idleAt>motionFreshMs))) {
+            if(retractingReturn_) pendingReturn_.reset();
+            retractingReturn_.reset();
+        } else if(returnedToIdle && motionVelocity_<-stationarySpeedMmPerSec) {
+            // The captured first phase-0 sample was still retracting. Allow
+            // the same return to settle within one motion freshness window.
+            retractingReturn_=RetractingReturn{*deviceSet_,rep,now_};
+        }
+        if(f.type==0x04) {
+            // Silence residual sensor force only at the known cable home in
+            // an idle sample. A stationary extended hold still has real force.
+            const auto home=fresh(offset);
+            const bool parked=motionPhase_==0 && stationary && home &&
+                std::abs(motionPosition_-*home*10)<=cableZeroToleranceCm*10;
+            observeStandaloneForce(!parked && motionForce_!=0xffff && motionPosition_!=0xffff
+                ? std::optional<int>(motionForce_) : std::nullopt);
+        }
+        if(completedRepWindow_ && (!continuous || motionPhase_!=0 || !stationary || !sensorsValid ||
            repSet_!=deviceSet_ || completedRep_!=uint32_t(rep) ||
            std::abs(motionPosition_-completedRepPosition_)>automaticWindowDriftMm)) completedRepWindow_=false;
         if(pendingReturn_) {
@@ -1350,22 +1567,23 @@ void PhysicalSession::applyTelemetry(const Frame& f) {
             // It supplies no return or idle proof; both must still report n.
             const bool priorTransition=candidate.adjacentPull && !candidate.sawReturn &&
                 motionPhase_==2 && uint32_t(rep)+1==candidate.rep;
-            if(!continuous || candidate.set!=*deviceSet_ || (candidate.rep!=uint32_t(rep) && !priorTransition) ||
+            if(!continuous || !sensorsValid || candidate.set!=*deviceSet_ || (candidate.rep!=uint32_t(rep) && !priorTransition) ||
                fresh(motor)!=candidate.motor || fresh(unit)!=candidate.unit || fresh(base)!=candidate.base ||
                motionPhase_==1 || (candidate.sawReturn && motionPhase_==2)) pendingReturn_.reset();
             else if(motionPhase_==3) pendingReturn_->sawReturn=true;
             else if(motionPhase_==0 && candidate.sawReturn) {
                 // Local conservative endpoint policy: do not infer ROM from
                 // force, elapsed time, position extrema or a rep counter alone.
-                if(previousPhase==3 && stationary && report_.loadStateKnown && report_.loaded && !report_.autoLoadArmed) {
+                if((returnedToIdle || retractingReturn_) && stationary && report_.loadStateKnown && report_.loaded && !report_.autoLoadArmed) {
                     completedRep_=candidate.rep;repSet_=candidate.set;repAt_=now_;++repRevision_;
                     completedRepWindow_=true;completedRepPosition_=motionPosition_;
                     traceReturnBoundary(true);
                     diagnostic("Rep return-to-idle observed set="+std::to_string(candidate.set)+" rep="+std::to_string(candidate.rep));
                 }
-                pendingReturn_.reset();
+                if(stationary || !retractingReturn_) pendingReturn_.reset();
             }
         }
+        if(stationary) retractingReturn_.reset();
         // Invalidate immediately within notification delivery, even if a later
         // frame in the same BLE batch becomes stationary again.
         if(automaticWeightWindow_ && (!continuous || !automaticWeightWindowCurrent())) cancelWrites("Drop stopped: movement resumed");
@@ -1506,6 +1724,9 @@ void PhysicalSession::updateReport() {
         clearTwinDisplayTelemetry();
     }
     if(report_.loadStateKnown && loaded && !wasLoaded) {
+        // A genuine new loaded sequence can restart native counters. Keep the
+        // event revision monotonic, but require a whole new observed pull.
+        twinStairsCompleted_.reset();twinStairsRepAt_=0;clearTwinStairsBoundary();
         deviceSet_.reset();deviceRep_.reset();repSet_.reset();completedRep_=0;
         boundarySet_.reset();
         repAt_=motionAt_=0;motionRevision_=repRevision_=0;
@@ -1630,6 +1851,35 @@ TrainingReport PhysicalSession::trainingReport() const {
         result.manualLiveWeightSupported=!readOnlyProbe_ && pairedManualWeightReady();
         if(!motionAt_ || now_<motionAt_ || now_-motionAt_>motionFreshMs) result.moving=false;
     }
+    result.twinStairsSupported=pairedStairsSupported();
+    if(result.twinStairsSupported) {
+        // Expose control-qualified Stairs observations without changing the
+        // existing manual/B4 motion state or presentation-only Auto profile.
+        result.setActive=twinWorkoutPhase_ ? std::optional<bool>(*twinWorkoutPhase_==TwinWorkoutPhase::InProgress) : std::nullopt;
+        result.resting=twinWorkoutPhase_ ? std::optional<bool>(*twinWorkoutPhase_==TwinWorkoutPhase::Resting) : std::nullopt;
+        result.setEnding=twinWorkoutPhase_ ? std::optional<bool>(*twinWorkoutPhase_==TwinWorkoutPhase::Unloading) : std::nullopt;
+        const auto context=twinStairsContext();
+        const bool motion=context && twinStairsMotion_ && twinStairsMotion_->context==*context &&
+            now_>=twinStairsMotion_->at && now_-twinStairsMotion_->at<=motionFreshMs;
+        result.held=false;
+        if(motion) {
+            result.motionAtMs=twinStairsMotion_->at;
+            result.motionRevision=twinStairsMotionRevision_;
+            result.repActive=twinStairsMotion_->phase!=0;
+            result.moving=std::abs(twinStairsMotion_->velocity)>stationarySpeedMmPerSec ||
+                std::abs(twinStairsMotion_->peerVelocity)>stationarySpeedMmPerSec;
+            result.twinStairsFirstPull=result.moving && twinStairsMotion_->phase==1 &&
+                twinStairsMotion_->count.rep==0;
+            result.positionMm=twinStairsMotion_->position;
+            result.telemetryValid=true;
+            result.setNumber=twinStairsMotion_->count.set;result.rep=twinStairsMotion_->count.rep;
+            result.repsStarted=result.rep>0;
+        }
+        result.repAtMs=twinStairsRepAt_;result.repRevision=twinStairsRepRevision_;
+        result.completedRep=twinStairsCompleted_ ? twinStairsCompleted_->rep : 0;
+        result.repSet=twinStairsCompleted_ ? std::optional<int>(twinStairsCompleted_->set) : std::nullopt;
+        result.completedRepWindow=twinStairsWindow_ && twinStairsWindowCurrent(*twinStairsWindow_);
+    }
     return result;
 }
 bool PhysicalSession::unloading() const {
@@ -1748,10 +1998,15 @@ TransportResult PhysicalSession::setWeight(uint16_t pounds) {
     return setTraining(settings);
 }
 TransportResult PhysicalSession::setTraining(const TrainingSettings& settings) {
+    return setTrainingImpl(settings,false);
+}
+TransportResult PhysicalSession::setTrainingImpl(const TrainingSettings& settings,bool twinStairs) {
     if(readOnlyProbe_) {status_=readOnlyControlReason();return TransportResult::Unsupported;}
     if(!connected_ || !accepted_) return TransportResult::Disconnected;
     if(twinObserved_ && !primaryTwinFresh()) {status_="Waiting for VOLTRA connection state";return TransportResult::Unsupported;}
-    const bool loadedEdit=twinObserved_ ? pairedManualWeightReady() : liveWeightReady();
+    const bool stairsEdit=twinStairs && twinStairsWindow_ && twinStairsWindowCurrent(*twinStairsWindow_) &&
+        settings.weight<report_.settings.weight;
+    const bool loadedEdit=twinObserved_ ? (pairedManualWeightReady() || stairsEdit) : liveWeightReady();
     if((!settingsReady() && !loadedEdit) || (waitingWrite_ && waitingWrite_->first==motor)) {
         status_=!updateAllowsControls() ? updateBlockReason() : "Unload / wait for fresh control state";return TransportResult::Unsupported;
     }
@@ -1798,6 +2053,8 @@ TransportResult PhysicalSession::setTraining(const TrainingSettings& settings) {
     // timeout, mode change, or after unload. Do not overwrite an in-flight ACK.
     target_=settings;targetAt_=now_;targetClockPending_=true;targetImmediate_=false;writes_.clear();status_.clear();commandFailed_=false;
     automaticWeightWindow_.reset();
+    twinStairsIntent_=stairsEdit ? twinStairsWindow_ : std::nullopt;twinStairsDispatched_=false;
+    if(stairsEdit) twinStairsWindow_.reset();
     intentUnit_=report_.unit;intentInterpretation_=fresh(extraMode);intentMaximum_=fresh(maxForce);
     intentLoaded_=report_.loaded;
     liveIntent_=intentLoaded_ ? std::optional<TrainingSettings>(settings) : std::optional<TrainingSettings>{};
@@ -1808,7 +2065,16 @@ TransportResult PhysicalSession::setTraining(const TrainingSettings& settings) {
 }
 TransportResult PhysicalSession::setLiveWeight(int ticks) {
     if(readOnlyProbe_) {status_=readOnlyControlReason();return TransportResult::Unsupported;}
-    if(twinObserved_) {status_="Use VOLTRA controls";return TransportResult::Unsupported;}
+    if(twinObserved_) {
+        if(busy() || !twinStairsWindow_ || !twinStairsWindowCurrent(*twinStairsWindow_) ||
+           ticks>=report_.settings.weight) {
+            status_="Drop blocked: waiting for rep end";return TransportResult::Unsupported;
+        }
+        auto settings=report_.settings;settings.weight=ticks;
+        const auto result=setTrainingImpl(settings,true);
+        if(result==TransportResult::Accepted) targetImmediate_=true;
+        return result;
+    }
     if(!report_.loaded || !liveWeightReady() || busy() || !motionAt_ || now_<motionAt_ || now_-motionAt_>motionFreshMs ||
        !deviceSet_ || !deviceRep_ || std::abs(motionVelocity_)>stationarySpeedMmPerSec) {
         status_=freshDirectMotorMode()==5 ? "Active-set drop unsupported; send debug log" : "Drop blocked: fresh loaded state required";
@@ -2017,6 +2283,13 @@ void PhysicalSession::pollWorkoutExit() {
 }
 void PhysicalSession::tick(uint64_t now) {
     now_=now;if(!connected_) return;
+    if(twinStairsIntent_ && !twinStairsWindowCurrent(*twinStairsIntent_))
+        cancelWrites("Drop stopped: rep window passed");
+    if(twinStairsMotion_) {
+        const auto context=twinStairsContext();
+        if(!context || !(twinStairsMotion_->context==*context) || now_<twinStairsMotion_->at ||
+           now_-twinStairsMotion_->at>motionFreshMs) clearTwinStairsBoundary();
+    }
     if(twinMeasuredForce_) {
         const auto context=twinMeasuredForceContext();
         if(!context || !(twinMeasuredForce_->context==*context) || now_<twinMeasuredForce_->at ||
@@ -2064,7 +2337,11 @@ void PhysicalSession::tick(uint64_t now) {
             activationReadAt_=now_;++activationReadAttempts_;
             send(0xab,{1});return;
         }
-        if(busy() && intentUnit_ && (!(intentLoaded_ ? (twinObserved_ ? pairedManualWeightReady() : liveWeightReady()) : settingsReady()) || report_.unit!=*intentUnit_ ||
+        const bool twinStairsReadback=twinStairsDispatched_ && waitingWrite_ && waitingWrite_->first==base &&
+            pairedStairsSupported() && report_.loadStateKnown && report_.loaded && !report_.autoLoadArmed;
+        const bool twinLoadedEdit=twinStairsIntent_ ? twinStairsWindowCurrent(*twinStairsIntent_) :
+            twinStairsReadback || pairedManualWeightReady();
+        if(busy() && intentUnit_ && (!(intentLoaded_ ? (twinObserved_ ? twinLoadedEdit : liveWeightReady()) : settingsReady()) || report_.unit!=*intentUnit_ ||
            !liveAccessoriesExpected() ||
            fresh(extraMode)!=intentInterpretation_ || fresh(maxForce)!=intentMaximum_ ||
            (!(waitingWrite_ && waitingWrite_->first==accessoryDisplayPercent) && fresh(accessoryDisplayPercent)!=intentDisplay_))) {
@@ -2158,6 +2435,10 @@ void PhysicalSession::tick(uint64_t now) {
         }
         if(!waitingWrite_ && !writes_.empty()) {
             const auto step=writes_.front();writes_.pop_front();
+            if(twinStairsIntent_ && (step.id!=base || !writes_.empty() || !twinStairsWindowCurrent(*twinStairsIntent_) ||
+               !fresh(base) || step.value>=*fresh(base))) {
+                cancelWrites("Drop stopped: rep window passed");return;
+            }
             if(automaticWeightWindow_) {
                 if(step.id!=base || !automaticWeightWindowCurrent()) {
                     cancelWrites("Drop stopped: motion window passed");return;
@@ -2167,6 +2448,11 @@ void PhysicalSession::tick(uint64_t now) {
                 automaticWeightWindow_.reset();
             }
             if(!writeParameter(step.id,step.value,step.bytes)) cancelWrites("Settings write failed; stopped");
+            else if(twinStairsIntent_) {
+                // Exactly one base write. Movement can no longer withdraw a
+                // command already sent; retain only normal direct readback.
+                twinStairsIntent_.reset();twinStairsDispatched_=true;
+            }
             return;
         }
         if(waitingWrite_) {
@@ -2174,7 +2460,7 @@ void PhysicalSession::tick(uint64_t now) {
             else read({waitingWrite_->first});
             return;
         }
-        if(!target_) {intentUnit_.reset();intentInterpretation_.reset();intentMaximum_.reset();intentDisplay_.reset();liveIntent_.reset();liveBefore_.reset();intentBaseAccessories_.reset();}
+        if(!target_) {intentUnit_.reset();intentInterpretation_.reset();intentMaximum_.reset();intentDisplay_.reset();liveIntent_.reset();liveBefore_.reset();intentBaseAccessories_.reset();twinStairsDispatched_=false;}
         if(!liveWeightProbed_) {
             liveWeightProbed_=true;read({liveWireWeight});return;
         }

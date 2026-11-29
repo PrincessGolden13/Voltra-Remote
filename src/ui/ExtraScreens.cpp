@@ -306,12 +306,12 @@ void UiController::updateExtra() {
         const bool atFloor=known && r.minWeight>0 && r.settings.weight<=r.minWeight &&
             (d.mode==DropMode::Stairs ? d.step<0 : d.percent>0);
         text(nextWeight_,d.enabled ? atFloor ? "MIN "+weightText(r.minWeight,r.unit)+" "+unitName(r.unit) :
-            "NEXT "+(known ? weightText(next,r.unit) : "--") : std::string("FORCE ")+unitName(r.unit));
+            "NEXT "+(known ? weightText(next,r.unit) : "--") : unitName(r.unit));
         const bool dropCue=known && now<dropCueUntil_ && app_.confirmedDropWeight();
         if(dropCue) text(nextWeight_,"TARGET "+weightText(*app_.confirmedDropWeight(),r.unit)+" "+unitName(r.unit));
         // NEXT or a still-visible TARGET cue may occupy the weight caption
-        // even after the recipe is disabled. Keep FORCE identifiable there too.
-        text(status_,d.enabled || dropCue ? std::string("FORCE ")+unitName(r.unit) : "");
+        // even after the recipe is disabled. Keep the unit visible there too.
+        text(status_,d.enabled || dropCue ? unitName(r.unit) : "");
         // A confirmed target cue belongs to TARGET, not the actual load number:
         // the target acknowledgement does not prove cable resistance changed.
         style::set_text_color(weight_,lv_color_hex(measuredForce ? white : dim),0);
@@ -325,7 +325,7 @@ void UiController::updateExtra() {
         text(message_,!app_.fresh() && !twinPresentation ? "State unavailable" :
             r.loadStateKnown && r.autoLoadArmed && feedback.empty() ? "Auto Load / tap to cancel" :
             twin ? feedback :
-            !measuredForce ? (feedback.empty() ? "Waiting for force" : feedback) :
+            !measuredForce ? feedback :
             !known && !autoLiveAwaitingSet_ && feedback.empty() ? "Rep data unavailable" : feedback);
         const auto remaining=app_.restPauseRemainingPermille();
         if(remaining) {

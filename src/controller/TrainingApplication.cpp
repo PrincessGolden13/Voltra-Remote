@@ -17,6 +17,7 @@ constexpr uint64_t topologyProbeIntervalMs=15000,topologyPresentationMs=30000;
 constexpr uint64_t standaloneTopologyProbeIntervalMs=discoveryIntervalMs;
 constexpr uint64_t topologyConnectDeadlineMs=4500,topologyReadDeadlineMs=3000;
 constexpr uint64_t motionFreshMs=500;
+constexpr uint64_t rpMotionLossStopMs=2000;
 // NimBLE wraps Bluetooth HCI error 0x13 (remote user terminated) in its 0x200
 // host-error range. Only an ended, established link can use this indication.
 constexpr int peerTerminatedLinkCode=0x200+0x13;
@@ -720,6 +721,9 @@ void TrainingApplication::failSelection(const std::string& reason,BleConnectionS
     const auto elapsed=now_>=selectionStartedAt_ ? now_-selectionStartedAt_ : 0;
     lastConnectionFailure_=("at="+std::to_string(now_)+" elapsedMs="+std::to_string(elapsed)+" reason="+failure).substr(0,180);
     diagnostic("Connection selection failed: "+failure);
+    // Capture before leave clears candidate/recovery state, and before any
+    // later background probe can replace the transport's final radio result.
+    lastConnectionDiagnostic_=currentConnectionDiagnostic("failed");
     if(resolvingSelection()) for(const auto& endpoint:selectionProbed_) markTopologyProbed(endpoint);
     leave();message_=failure;selectionPhase_=SelectionPhase::Failed;
     connectionEnd_=end;
@@ -918,6 +922,24 @@ bool TrainingApplication::settingsAllowed() const {
         r.twinKnown && session_.readiness().validated &&
         r.minWeight > 0 && weightTicksDown(r,r.maxWeight) >= weightTicksUp(r,r.minWeight) && !r.autoLoadArmed && !requestedLoad_;
 }
+std::string TrainingApplication::connectionDiagnostic() const {
+    if(!resolvingSelection() && !connected() && !lastConnectionDiagnostic_.empty())
+        return lastConnectionDiagnostic_;
+    const char* state=topologyProbeActive_ ? "probe" : connected() ? "connected" :
+        resolvingSelection() || controller_.connecting() ? "pending" : selectionFailed() ? "failed" : "idle";
+    return currentConnectionDiagnostic(state);
+}
+std::string TrainingApplication::currentConnectionDiagnostic(const char* state) const {
+    const auto failure=transport_.connectionFailure();
+    // Numeric state only: no device identity, display name, address or payload.
+    // A pending result is not a timeout or an assertion that Bluetooth is busy.
+    return std::string("Connection state=")+state+" at="+std::to_string(now_)+" stage="+std::to_string(int(failure.stage))+
+        " code="+std::to_string(failure.reason)+" timedOut="+std::to_string(failure.timedOut)+
+        " attempts="+std::to_string(failure.attempts)+" radioMs="+std::to_string(failure.elapsedMs)+
+        " type="+std::to_string(failure.logicalAddressType)+"/"+std::to_string(failure.radioAddressType)+
+        " observed="+std::to_string(failure.observedRadioType)+" accepted="+std::to_string(session_.accepted())+
+        " candidates="+std::to_string(selectionProbed_.size())+" recovery="+std::to_string(!recoveryFollower_.empty());
+}
 void TrainingApplication::sent(TransportResult result) {
     waitingForControlFreshness_=false; // New request feedback owns the message now.
     if (result != TransportResult::Accepted) { message_ = session_.status().empty() ? "Request not accepted" : session_.status(); return; }
@@ -1115,6 +1137,7 @@ Preset TrainingApplication::presetForCurrentDevice(Preset p) const {
     if(!p.magic.percent) p.magic.value = convertWeightUnits(p.magic.value,p.unit,target);
     if(!p.eccentric.percent) p.eccentric.value = convertWeightUnits(p.eccentric.value,p.unit,target);
     p.drops.step = convertWeightUnits(p.drops.step,p.unit,target);
+    if(r.twin && p.drops.mode==DropMode::Stairs) p.drops.step=std::min(0,p.drops.step);
     for(auto* modifier:{&p.magic,&p.eccentric}) if(!modifier->percent) {
         modifier->value=weightTicksNearest(r,modifier->value);
         if(modifier->enabled) modifier->value=std::max(weightIncrementTicks(r),modifier->value);
@@ -1139,7 +1162,7 @@ bool TrainingApplication::applyPreset(const Preset& saved) {
     }
     if ((p.magic.enabled && !r.magicSupported[int(p.mode)]) ||
         (((p.magic.enabled && p.magic.percent) || (p.eccentric.enabled && p.eccentric.percent)) && !r.percentageSupported) ||
-        (p.eccentric.enabled && !r.eccentricSupported) || (p.drops.enabled && !r.liveWeightSupported)) {
+        (p.eccentric.enabled && !r.eccentricSupported) || (p.drops.enabled && !dropModeSupported(r,p.drops.mode))) {
         presetError_ = "Preset values not available on Voltra firmware version "+
             (r.firmwareVersion.empty() ? "unknown" : r.firmwareVersion);
         message_ = presetError_; return false;
@@ -1151,7 +1174,7 @@ bool TrainingApplication::applyPreset(const Preset& saved) {
        (restPauseHoldMaximum(r)<1 || p.drops.holdSeconds>restPauseHoldMaximum(r))) {
         presetError_=restPauseLimitError;message_=presetError_;return false;
     }
-    if(r.twin && !r.liveWeightSupported && !p.drops.enabled) {
+    if(r.twin && !dropModeSupported(r,p.drops.mode) && !p.drops.enabled) {
         // An OFF recipe carries no supported Twin drop configuration. Keep the
         // local OFF recipe rather than staging an unsupported dormant edit.
         p.drops=drops();p.drops.enabled=false;
@@ -1199,22 +1222,28 @@ std::optional<int> TrainingApplication::restPauseRemainingPermille() const {
        !d.enabled || d.mode!=DropMode::RestPause || d.percent<=0 || d.drops<=dropsCompleted_ ||
        d.holdSeconds<1 || d.holdSeconds>restPauseHoldMaximum(r) || !running_ || !movementSeen_ ||
        holdConsumed_ || dropsCancelled_ || dropsExhausted_ || waitingForDropSet_ || pending() || dropTarget_ ||
-       !holdSince_ || now_<holdSince_ || !r.motionRevision || now_<r.motionAtMs || now_-r.motionAtMs>motionFreshMs)
+       !holdSince_ || r.motionAtMs<holdSince_ || !r.motionRevision || now_<r.motionAtMs || now_-r.motionAtMs>motionFreshMs)
         return {};
-    const auto elapsed=now_-holdSince_;
+    const auto elapsed=r.motionAtMs-holdSince_;
     if(elapsed<restPauseBarDelayMs) return {};
     const uint64_t duration=uint64_t(d.holdSeconds)*1000;
     return int((duration-std::min(elapsed,duration))*1000/duration);
+}
+bool TrainingApplication::dropModeSupported(const TrainingReport& r,DropMode mode) {
+    if(r.twin || r.twinDetected)
+        return r.twin && mode==DropMode::Stairs && r.twinStairsSupported;
+    return r.liveWeightSupported;
 }
 bool TrainingApplication::applyDrops(DropSettings d) {
     if(!retainSelectionControl()) return false;
     if (!fresh() || selected_.empty()) { message_ = "Device state unavailable"; return false; }
     const auto r=report();
     // A disabled recipe is local editor state. It cannot authorize a drop.
-    if(d.enabled && r.twin && !r.liveWeightSupported) {
-        message_="Drops unavailable in Twin";return false;
+    const bool supported=dropModeSupported(r,d.mode);
+    if(d.enabled && (r.twin || r.twinDetected) && !supported) {
+        message_=d.mode==DropMode::RestPause ? "RP unavailable" : "Controls unavailable";return false;
     }
-    if(d.enabled && (!r.liveWeightSupported || r.minWeight<1 || r.autoLoadArmed || pending())) {
+    if(d.enabled && (!supported || r.minWeight<1 || r.autoLoadArmed || pending())) {
         message_="Wait for weight controls before arming drops";return false;
     }
     if(d.enabled && d.mode==DropMode::RestPause &&
@@ -1222,6 +1251,7 @@ bool TrainingApplication::applyDrops(DropSettings d) {
         message_=restPauseLimitError;return false;
     }
     if(dropTarget_) stopDrops("");
+    if(r.twin && d.mode==DropMode::Stairs) d.step=std::min(0,d.step);
     const int maximum=weightTicksDown(r,r.maxWeight);
     const int sign=d.step<0 ? -1 : 1;
     d.step = sign*std::min(weightTicksNearest(r,std::abs(d.step)),maximum);
@@ -1236,11 +1266,20 @@ void TrainingApplication::resetDrops() {
     dropsCancelled_ = dropsExhausted_ = false;
     running_ = movementSeen_ = holdConsumed_ = wasLoaded_ = false;
     holdSince_ = telemetryRevision_ = 0; lastRep_ = 0; dropsCompleted_ = 0; dropTarget_.reset();
+    lastRpMotionAt_.reset();
+    twinDropReadbackAt_.reset();
     repRevision_=dropSetEndRevision_=0;waitingForDropSet_=false;
     repSet_.reset();holdPosition_.reset();
 }
-void TrainingApplication::stopDrops(const char* reason) {
-    if(*reason) recordControlFailure(reason);
+void TrainingApplication::recordDropOutcome(DropMode mode,const std::string& summary) {
+    constexpr size_t maximumDropSummaryBytes=120;
+    lastDropOutcome_=(mode==DropMode::RestPause ? "RP " : "Stairs ")+summary.substr(0,maximumDropSummaryBytes);
+}
+void TrainingApplication::stopDrops(const char* reason,const std::string& detail) {
+    if(*reason) {
+        recordControlFailure(reason);
+        recordDropOutcome(drops().mode,detail.empty() ? "stopped: "+std::string(reason) : detail);
+    }
     if(dropTarget_) {
         session_.cancelTraining();pending_=false;settingsIntent_.reset();weightIntent_.reset();dropTarget_.reset();
     }
@@ -1250,6 +1289,9 @@ void TrainingApplication::stopDrops(const char* reason) {
 void TrainingApplication::beginDropRestore(const TrainingReport& r) {
     if(!dropStart_) return;
     const auto start=*dropStart_;dropStart_.reset();
+    // Keep the current paired base across rest/unload. The unloaded settings
+    // editor can also change accessories, so it cannot restore a paired base.
+    if(r.twin || r.twinDetected) return;
     // Only this observed workout's genuine rest/unload can initiate restoration.
     // It is never persisted, replayed after reconnect or caused by a segment close.
     if(!drops().enabled || r.unit!=start.unit || start.weight<r.minWeight) return;
@@ -1286,17 +1328,25 @@ void TrainingApplication::runDropRestore() {
     dropRestore_->weightSent=true;
 }
 void TrainingApplication::runDrops(const TrainingReport& r) {
-    if(!drops().enabled) return;
-    if(fresh() && drops().mode==DropMode::RestPause && drops().holdSeconds>restPauseHoldMaximum(r)) {
+    const auto d=drops();
+    if(!d.enabled) return;
+    if(fresh() && d.mode==DropMode::RestPause && d.holdSeconds>restPauseHoldMaximum(r)) {
         // An external timer change must not silently shorten an armed hold or
         // permit a saved recipe to race Auto Unload. Require a new Apply.
         stopDrops(restPauseLimitError);return;
     }
-    if(fresh() && !r.loaded) { resetDrops(); return; }
+    if(fresh() && !r.loaded) {
+        if(dropTarget_) recordDropOutcome(d.mode,"stopped: unloaded before confirmation");
+        else if(d.mode==DropMode::RestPause && holdSince_) recordDropOutcome(d.mode,"stopped: unloaded before hold qualified");
+        resetDrops();return;
+    }
     if(fresh() && r.resting==true) {
         // A genuine device rest ends this set, unlike AA85 emitted by a base
         // edit while status stays active. No queued automatic change crosses it.
-        if(dropTarget_) {session_.cancelTraining();pending_=false;settingsIntent_.reset();weightIntent_.reset();message_.clear();}
+        if(dropTarget_) {
+            recordDropOutcome(d.mode,"stopped: rest before confirmation");
+            session_.cancelTraining();pending_=false;settingsIntent_.reset();weightIntent_.reset();message_.clear();
+        } else if(d.mode==DropMode::RestPause && holdSince_) recordDropOutcome(d.mode,"stopped: rest before hold qualified");
         const bool cancelled=dropsCancelled_;
         resetDrops();dropsCancelled_=cancelled;
         // Preserve the old completed counter only as a baseline while waiting
@@ -1309,7 +1359,7 @@ void TrainingApplication::runDrops(const TrainingReport& r) {
     // A confirmed floor/quota ends automation for this loaded sequence. Reps
     // still update independently; there is nothing left to validate or send.
     if(dropsExhausted_) return;
-    if(!fresh() || !r.twinKnown || !r.liveWeightSupported || r.minWeight<1 || r.autoLoadArmed) {
+    if(!fresh() || !r.twinKnown || !dropModeSupported(r,d.mode) || r.minWeight<1 || r.autoLoadArmed) {
         if(wasLoaded_ || dropTarget_) {
             const auto reason=!session_.status().empty() ? "Drops stopped: "+session_.status() : "Drops stopped: state unavailable";
             stopDrops(reason.c_str());
@@ -1317,13 +1367,16 @@ void TrainingApplication::runDrops(const TrainingReport& r) {
         return;
     }
     if (dropsCancelled_) return; // A failed unload must never restart automation.
-    const auto d = drops();
     if (dropTarget_ && !pending()) {
         if (session_.commandFailed() || !message_.empty() || r.settings.weight != *dropTarget_) {
-            stopDrops("Drop unconfirmed; stopped");return;
+            const auto detail=session_.commandFailed() ? session_.status() : message_;
+            stopDrops("Drop unconfirmed; stopped",detail.empty() ? "readback unconfirmed" : "readback failed: "+detail);
+            return;
         }
         diagnostic("Drop base readback ticks="+std::to_string(*dropTarget_)+" forceTicks="+
             (r.force ? std::to_string(*r.force) : "unknown")+"; resistance effect not verified");
+        recordDropOutcome(d.mode,"confirmed base="+std::to_string(*dropTarget_));
+        if(r.twin) twinDropReadbackAt_=now_;
         confirmedDropWeight_=*dropTarget_;++dropConfirmationRevision_;
         dropTarget_.reset(); ++dropsCompleted_;
     }
@@ -1363,7 +1416,7 @@ void TrainingApplication::runDrops(const TrainingReport& r) {
             // A short stream gap pauses RP instead of permanently disabling it.
             // Never accrue hold time through the gap. Require fresh movement
             // and a whole new hold; a prolonged loss still disarms automation.
-            constexpr uint64_t rpMotionLossStopMs=2000;
+            if(holdSince_) recordDropOutcome(d.mode,"paused: motion gap");
             movementSeen_=false;holdConsumed_=true;holdSince_=0;holdPosition_.reset();
             if(r.motionRevision && (now_<r.motionAtMs || now_-r.motionAtMs>rpMotionLossStopMs))
                 stopDrops("Drops stopped: motion reports lost");
@@ -1372,8 +1425,15 @@ void TrainingApplication::runDrops(const TrainingReport& r) {
     }
     running_=!waitingForDropSet_;
     const bool newRep=r.repRevision!=repRevision_;
+    // A confirmed Twin base change can start a separate statistics segment.
+    // Rebase only after observing its actual first moving, zero-count sample.
+    if(r.twin && twinDropReadbackAt_ && !newRep && r.twinStairsFirstPull &&
+       r.motionAtMs>*twinDropReadbackAt_ && r.setNumber && repSet_ && r.setNumber!=repSet_) {
+        repSet_=r.setNumber;lastRep_=0;twinDropReadbackAt_.reset();
+    }
     bool completed=false;
     if(newRep) {
+        twinDropReadbackAt_.reset();
         repRevision_=r.repRevision;
         if(d.mode==DropMode::Stairs && ((repSet_ && r.repSet!=repSet_) || r.completedRep<lastRep_ || r.completedRep>lastRep_+1 ||
            now_<r.repAtMs || now_-r.repAtMs>repFreshMs)) {
@@ -1398,6 +1458,20 @@ void TrainingApplication::runDrops(const TrainingReport& r) {
     } else {
         if(r.motionRevision==telemetryRevision_) return;
         telemetryRevision_=r.motionRevision;
+        if(lastRpMotionAt_) {
+            const bool clockReversed=r.motionAtMs<*lastRpMotionAt_;
+            const auto gap=clockReversed ? 0 : r.motionAtMs-*lastRpMotionAt_;
+            if(clockReversed || gap>rpMotionLossStopMs) {
+                stopDrops("Drops stopped: motion reports lost");return;
+            }
+            // A new sample can arrive in the first tick after a stalled loop,
+            // so a fresh last sample does not prove the intervening hold.
+            if(gap>motionFreshMs) {
+                if(holdSince_) recordDropOutcome(d.mode,"paused: motion gap");
+                movementSeen_=false;holdConsumed_=true;holdSince_=0;holdPosition_.reset();
+            }
+        }
+        lastRpMotionAt_=r.motionAtMs;
         if (r.moving) { movementSeen_ = true; holdConsumed_ = false; holdSince_ = 0;holdPosition_.reset(); }
         else if (r.held && movementSeen_ && !holdConsumed_) {
             // Cumulative drift must not look stationary just because each
@@ -1413,15 +1487,19 @@ void TrainingApplication::runDrops(const TrainingReport& r) {
     if(pending()) {stopDrops("Busy at drop trigger; drops stopped");return;}
     auto s = r.settings;
     s.weight = d.mode == DropMode::Stairs ? nextStairWeight(r,d.step) : nextRestPauseWeight(r,d.percent);
-    if (s.weight == r.settings.weight) return;
+    if (s.weight == r.settings.weight) {
+        recordDropOutcome(d.mode,"triggered: base unchanged");return;
+    }
     // This dedicated session operation copies the confirmed accessories and
     // can emit only a base write. No manual modifier trimming or load command.
     const auto result=session_.setLiveWeight(s.weight);sent(result);
     if (result==TransportResult::Accepted) {
+        recordDropOutcome(d.mode,"queued base="+std::to_string(s.weight));
         settingsIntent_=s;dropTarget_ = s.weight;holdConsumed_=true;movementSeen_=false;
+        holdSince_=0;holdPosition_.reset();lastRpMotionAt_.reset();
     } else {
         const auto reason=session_.status().empty() ? std::string("Drop request refused; stopped") : session_.status();
-        stopDrops(reason.c_str());
+        stopDrops(reason.c_str(),"request refused: "+reason);
     }
 }
 void TrainingApplication::tick(uint64_t now) {

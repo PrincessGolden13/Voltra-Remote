@@ -54,6 +54,7 @@ public:
             " lastFailure={"+lastControlFailure_+"}";
     }
     void setBleTraceEnabled(bool enabled) { session_.setBleTraceEnabled(enabled); }
+    std::string connectionDiagnostic() const;
     std::vector<std::string> bleTraceReport() const { return session_.bleTraceReport(); }
     uint64_t loadRefusalRevision() const { return loadRefusalRevision_; }
     const std::string& loadRefusalMessage() const { return loadRefusalMessage_; }
@@ -86,12 +87,14 @@ public:
     void toggleModifier(bool magic);
     bool applyModifier(bool magic, MagicMode mode, int value, bool percent);
     DropSettings drops() const;
+    static bool dropModeSupported(const TrainingReport&, DropMode);
     bool applyDrops(DropSettings);
     void toggleDrops();
     int dropsCompleted() const { return dropsCompleted_; }
     uint64_t dropConfirmationRevision() const { return dropConfirmationRevision_; }
     std::optional<int> confirmedDropWeight() const { return confirmedDropWeight_; }
     bool dropPending() const { return dropTarget_.has_value(); }
+    const std::string& dropDiagnostic() const { return lastDropOutcome_; }
     // Local presentation of the executor's qualified hold, not device telemetry.
     // 1000 = full, 0 = empty; absent hides the bar. Never triggers a command.
     std::optional<int> restPauseRemainingPermille() const;
@@ -122,6 +125,8 @@ private:
     DeviceId selected_;
     std::string name_, message_, presetError_;
     std::string lastControlFailure_,lastClosedSession_,loadRefusalMessage_,lastConnectionFailure_;
+    std::string lastConnectionDiagnostic_;
+    std::string currentConnectionDiagnostic(const char* state) const;
     enum class ConnectionEnd { None, Unknown, PeerEnded, WorkoutExited, MountLockReleased };
     ConnectionEnd connectionEnd_=ConnectionEnd::None;
     bool suggestDisconnectOtherBluetooth_=false;
@@ -194,6 +199,8 @@ private:
     void startGuidedLoad(bool direct);
     uint32_t lastRep_ = 0;
     uint64_t telemetryRevision_ = 0, holdSince_ = 0;
+    std::optional<uint64_t> lastRpMotionAt_;
+    std::optional<uint64_t> twinDropReadbackAt_;
     uint64_t repRevision_ = 0, dropSetEndRevision_ = 0;
     std::optional<int> repSet_, holdPosition_;
     bool running_ = false, movementSeen_ = false, holdConsumed_ = false, wasLoaded_ = false;
@@ -208,13 +215,15 @@ private:
     struct DropRestore { DropStart start; uint64_t at; bool weightSent=false; };
     std::optional<DropStart> dropStart_;
     std::optional<DropRestore> dropRestore_;
+    std::string lastDropOutcome_;
     void beginDropRestore(const TrainingReport&);
     void runDropRestore();
     void sent(TransportResult);
     bool settingsAllowed() const;
     bool sendSettings(TrainingSettings,bool explicitBaseEdit=false);
     void resetDrops();
-    void stopDrops(const char*);
+    void recordDropOutcome(DropMode, const std::string&);
+    void stopDrops(const char*, const std::string& detail = {});
     void runDrops(const TrainingReport&);
     void refreshDiscovery(const std::vector<Advertisement>&);
     void refreshTwinDevices();
