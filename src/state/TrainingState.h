@@ -16,8 +16,9 @@ struct TrainingSettings {
     Modifier magic, eccentric;
 };
 struct TwinDisplayCounters { int set, rep; };
-// Presentation only: bridge a brief gap in an unchanged loaded session.
-inline constexpr uint64_t liveTargetDisplayMs=1500;
+// A force reading represents one physical sample, including while stationary.
+inline constexpr uint64_t liveForceFreshMs=500;
+inline constexpr int maximumCableForceTenthsLb=10000;
 // Device-reported display lifecycle. Separate from control and drop evidence.
 enum class TwinWorkoutPhase : uint8_t { Unloaded=0, Loading=1, InProgress=2, Resting=3, Unloading=4 };
 struct TrainingReport {
@@ -43,10 +44,10 @@ struct TrainingReport {
     // from the selected base and from AA81 sensor force. Twin scope is unknown.
     std::optional<int> liveWeightLbs;
     uint64_t liveWeightAtMs=0;
-    // Standalone device target from B4 or an isolated motor-target read.
-    // The combined Twin target remains unknown.
-    std::optional<int> liveTargetTenthsLb;
-    uint64_t liveTargetAtMs=0;
+    // Measured cable force in tenths of a pound. A Twin value sums two valid
+    // channels from the same frame. This is display evidence only.
+    std::optional<int> liveForceTenthsLb;
+    uint64_t liveForceAtMs=0;
     // Independent display feed. These counters do not imply a set boundary,
     // an active motor or permission to issue an automatic drop.
     bool separateTwinDisplayCounters=false;
@@ -55,6 +56,9 @@ struct TrainingReport {
     std::optional<bool> twinRepActive;
     // Time covered by uninterrupted idle AA81 reports. Presentation only.
     std::optional<uint64_t> twinRepIdleMs;
+    // Display lifecycle only; these never supply motor/control readiness.
+    bool twinWorkoutPresentationReady=false,twinAutoFirstRepPending=false;
+    std::optional<int> twinIdleToRestSeconds;
     std::optional<bool> repsStarted;
     std::optional<bool> setActive; // Actual device workout phase, not a local timer.
     std::optional<bool> resting; // Confirmed between-set rest, distinct from a weight-induced statistics close.

@@ -171,10 +171,13 @@ TrainingReport MockTransport::trainingReport() const {
     auto r=reported_;
     r.unloadRouteKnown=primaryRouteKnown();
     if(r.unloadRouteKnown && r.twinPeerId.empty()) r.twinPeerId=retainedPrimaryPeer_;
+    if(readOnlyProbe_ || !r.loaded || r.autoLoadArmed) {
+        r.liveForceTenthsLb.reset();r.liveForceAtMs=0;
+    }
     if(r.twin) {
         r.liveWeightSupported=r.liveModifierAmountsSupported=false;
         r.held=false; // No Twin hold inference from the synthetic motion stream.
-        r.liveTargetTenthsLb.reset();r.liveTargetAtMs=0;
+        r.twinWorkoutPresentationReady=r.unloadRouteKnown && currentTwinControlReady() && r.loaded && !r.autoLoadArmed;
         // Explicit synthetic two-channel fixture only. This cannot establish
         // physical compatibility: production uses fresh captured B4 channels.
         const auto stationary=[&](const TrainingReport& state){
@@ -281,10 +284,10 @@ void MockTransport::poll(uint64_t now) {
         state.liveWeightLbs=state.force ? convertWeightUnits(*state.force,state.unit,WeightUnit::Pounds) : 0;
         state.liveWeightAtMs=now;
     }
-    // Synthetic target report follows the explicitly injected preview (or the
-    // mock's configured target). The physical backend never computes this field.
-    state.liveTargetTenthsLb=!state.twin && state.liveWeightLbs ? std::optional<int>(*state.liveWeightLbs*10) : std::optional<int>{};
-    state.liveTargetAtMs=state.twin ? 0 : state.liveWeightAtMs;
+    // Synthetic measured force follows the simulated cable or the injected sample.
+    state.liveForceTenthsLb=state.loaded && state.liveWeightLbs
+        ? std::optional<int>(*state.liveWeightLbs*10) : std::nullopt;
+    state.liveForceAtMs=state.liveForceTenthsLb ? state.liveWeightAtMs : 0;
     // Already-paired synthetic endpoints share a workout through one selected
     // session. This is not a second BLE connection or a duplicate command.
     if(!readOnlyProbe_ && (active_ == 1 || active_ == 2)) {

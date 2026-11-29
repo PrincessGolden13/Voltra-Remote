@@ -18,16 +18,9 @@ constexpr uint16_t lastCoworkerRole=21560,peerAutoLoadStatus=21569;
 // Measured wire weight, not the changing target shown by the main VOLTRA LCD.
 // Keep one isolated diagnostic probe; never substitute it for the live target.
 constexpr uint16_t liveWireWeight=0x3e83;
-// Android da514d2 catalogs MC_TARGET_WEIGHT_LBS as the signed motor
-// command in 0.1 lb. Its scope is local to the motor, never a Twin total.
-constexpr uint16_t motorTarget=20859;
-constexpr unsigned twinMotorTargetReadLimit=3;
-constexpr uint64_t twinMotorTargetReadSpacingMs=750;
-constexpr uint64_t liveTargetFreshMs=500;
-constexpr uint64_t singleMotorTargetReadSpacingMs=300;
-constexpr uint64_t supportedMotorTargetReadSpacingMs=180;
-constexpr uint64_t singleMotorTargetRecoveryMs=5000;
-constexpr unsigned singleMotorTargetMissLimit=3;
+// Keep the widths of legacy optional parameters so mixed readbacks can
+// still be decoded. The Live force stream does not query these registers.
+constexpr uint16_t motorTarget=20859, coworkerForceSum=21429;
 constexpr uint16_t inverse=21424, extraMode=21446, chainsPercent=21722, eccentricPercent=21456;
 // kirby6365/voltra_remote 8e1ea1c: polled uint8 switches, absent from older CSV.
 constexpr uint16_t mountain=0x556f, accessoryDisplayPercent=0x5569;
@@ -36,8 +29,13 @@ constexpr uint16_t autoLoadEnabled=21272, autoLoadSafetyEnabled=21389, autoLoadS
 // Android da514d2 catalog and kirby 8e1ea1c capture: uint16 ms, 3000..0.
 // Optional display telemetry; never infer load completion from zero alone.
 constexpr uint16_t autoLoadCountdown=21448;
+// Android da514d2 catalog: uint8 seconds, 3..15. Read-only display policy.
+constexpr uint16_t idleToRestDuration=21444;
+constexpr uint64_t idleSettingFreshMs=30000,idleSettingReadAfterMs=1000;
 constexpr int autoLoadCountdownMaximumMs=3000;
 constexpr uint64_t autoLoadPollIntervalMs=250,autoLoadCountdownFreshMs=500;
+constexpr int autoLoadCountdownPhase=12;
+constexpr unsigned twinCountdownProbeLimit=3;
 // kirby 8e1ea1c captured Auto Load remaining in mode 35 after completion.
 // Status 13 is still engaging; only 14 permits the loaded base-register path.
 constexpr int autoLoadMotorMode=35, autoLoadWaiting=11, autoLoadComplete=14;
@@ -98,7 +96,8 @@ constexpr int stationarySpeedMmPerSec=20, heldExtensionMm=20, heldForceTenthsLb=
 constexpr int automaticWindowDriftMm=10;
 constexpr uint16_t telemetrySubscribe=20867;
 constexpr uint16_t telemetryRate=20866;
-constexpr uint8_t telemetryHz=10; // Catalogued 5..50 Hz; Android resets it to 0 on exit.
+// Android da514d2 parameter catalog: maximum fitness notification rate, 5–50 Hz.
+constexpr uint8_t telemetryHz=50;
 // Restore the catalogued default subscription. Nonzero custom masks produced
 // AA94 on Black, not the AA81 layout used by the source-validated WT decoder.
 // SDK 79f6c55 / Android da514d2 both encode this reset; no resistance changes.
@@ -129,10 +128,10 @@ int width(uint16_t id) {
     case 0x5182: case 0x53b6: case 0x52e3: case 0x52ca: case 0x5102: case 0x4ee1:
     case 21007: case 21424: case 21272: case 21273: case 21716: case 20642:
     case mountain: case accessoryDisplayPercent: case autoUnloadHoldTime:
-    case lastCoworkerRole: case peerAutoLoadStatus: return 1;
+    case lastCoworkerRole: case peerAutoLoadStatus: case idleToRestDuration: return 1;
     case 0x3e82: case 0x3e83: case 0x3e86: case 0x3e87: case 0x3e88: case 0x3e89:
     case 0x506a: case 21268: case 21476: case 21534: case 0x53c8: case 20873: case 20874:
-    case 0x5362: case 0x53b7: case 0x5011: case 0x5467: case 21377: case motorTarget:
+    case 0x5362: case 0x53b7: case 0x5011: case 0x5467: case 21377: case motorTarget: case coworkerForceSum:
     case 21002: case 21003: case 21004: return 2; // BLE interval reports, Android capture.
     case 20590: case 21023: case 0x5165: case 0x5355: case 0x53cf:
     case 21028: case 21722: case 21456: case 21224: case telemetrySubscribe: return 4;
@@ -150,6 +149,8 @@ PhysicalSession::PhysicalSession(BleTransport& transport,const std::array<uint8_
 }
 void PhysicalSession::setSelectedAddress(std::string address) {
     const auto selected=parseDeviceAddress(address);
+    if(selected!=selectedAddress_) standaloneForce_.reset();
+    if(selected!=selectedAddress_) clearTwinMeasuredForce();
     if(primaryPeer_ && selected!=selectedAddress_) invalidatePrimaryRoute("VOLTRA identity changed; reconnect");
     selectedAddress_=selected;
 }
@@ -158,7 +159,8 @@ bool PhysicalSession::setReadOnlyProbe(bool enabled) {
     // Discovery can promote only an accepted standalone endpoint or a fresh
     // own-matched primary. Per-command readiness remains independent.
     if(!enabled && connected_ && (!accepted_ || (!standalone() && !primaryTwinFresh()))) return false;
-    cancelWrites("");clearRuntimeTargets();
+    cancelWrites("");standaloneForce_.reset();
+    clearTwinMeasuredForce();
     readOnlyProbe_=enabled;
     updateReport();
     return true;
@@ -195,14 +197,10 @@ void PhysicalSession::connectionChanged(bool connected) {
     twinReplyDiagnostic_.clear();twinDiagnosticAt_=0;
     pairedReadSupported_=autoUnloadReadSupported_=false;
     autoLoadCountdownProbed_=autoLoadCountdownSupported_=false;autoLoadPollAt_=0;
+    twinCountdownPhaseAt_.reset();twinCountdownProbes_=0;
     pairedRefreshAt_=0;pairedRefreshPending_=pairedDirectRefreshSent_=false;
     singleAutoFollowup_=SingleAutoFollowup::None;
-    liveWeightProbed_=false;liveTargetPhaseRevision_=0;clearRuntimeTargets();
-    singleMotorTargetReadAt_.reset();singleMotorTargetLastValue_.reset();
-    singleMotorTargetReads_=singleMotorTargetReplies_=singleMotorTargetUnanswered_=0;
-    twinMotorTargetReads_=twinMotorTargetReplies_=0;
-    twinMotorTargetPending_=false;
-    twinMotorTargetReadAt_.reset();twinMotorTargetMin_.reset();twinMotorTargetMax_.reset();
+    liveWeightProbed_=false;standaloneForce_.reset();
     runtimeTargetFrames_=0;runtimeTargetSource_=0;runtimeTargetBytes_=0;runtimeTargetShapeValid_=false;
     waitingWrite_.reset();
     writes_.clear();target_.reset();telemetrySubscribed_=false;entryHandled_=targetClockPending_=false;
@@ -414,7 +412,8 @@ bool PhysicalSession::primaryRouteKnown() const {
 void PhysicalSession::invalidatePrimaryRoute(const char* reason) {
     if(primaryPeer_ || busy()) cancelWrites(reason);
     primaryRouteRevoked_=primaryRouteRevoked_ || primaryPeer_.has_value();
-    primaryPeer_.reset();pairedMotorFamily_.reset();clearRuntimeTargets();
+    primaryPeer_.reset();pairedMotorFamily_.reset();standaloneForce_.reset();
+    twinCountdownPhaseAt_.reset();twinCountdownProbes_=0;
     directIdle_.reset();directWorkout_.reset();
     pairedRefreshPending_=pairedDirectRefreshSent_=false;pairedRefreshAt_=0;
     singleAutoFollowup_=SingleAutoFollowup::None;
@@ -425,16 +424,78 @@ void PhysicalSession::invalidatePrimaryRoute(const char* reason) {
     twinAa81Tails_={};
 }
 void PhysicalSession::clearTwinDisplayTelemetry() {
+    clearTwinMeasuredForce();
     twinB4Counters_.reset();twinAa81Counters_.reset();
     twinRepPhase_.reset();twinWorkoutPhase_.reset();
     twinIdleSince_.reset();
+    twinAutoPresentationEpoch_.reset();twinAutoFirstRepPending_=false;
+    twinIdleSettingProbed_=false;twinIdleSettingRequest_.reset();twinIdleSetting_.reset();
+}
+void PhysicalSession::clearTwinMeasuredForce() {
+    twinMeasuredForce_.reset();
+}
+std::optional<PhysicalSession::TwinMeasuredForceContext> PhysicalSession::twinMeasuredForceContext() const {
+    if(readOnlyProbe_ || workoutExitCheck_ || !primaryTwinFresh() || now_<=twinTopologyAt_ || fresh(workout)!=1 ||
+       twinWorkoutPhase_==TwinWorkoutPhase::Unloaded || twinWorkoutPhase_==TwinWorkoutPhase::Unloading) return {};
+    const auto raw=fresh(motor),units=fresh(unit),weight=fresh(base);
+    // A003 is only the already-observed post-Auto presentation. It does not
+    // become a known control motor state, readiness or drop evidence here.
+    if(!raw || !units || !weight || (*units!=0 && *units!=1) ||
+       !(twinCounterContext() || (*raw==0xa003 && twinPresentationContext()))) return {};
+    for(const auto id:{motor,unit,base}) {
+        const auto found=values_.find(id);
+        if(found==values_.end() || found->second.at<=twinTopologyAt_) return {};
+    }
+    return TwinMeasuredForceContext{*raw,*units,*weight,twinTopologyAt_};
+}
+void PhysicalSession::observeTwinMeasuredForce(int localTenthsLb,int peerTenthsLb) {
+    const auto context=twinMeasuredForceContext();
+    // Albert c4f2884 voltra_link.h:118-127 validates both same-frame cable
+    // measurements and their sum in 0.1 LB. This is measured force, not target
+    // resistance, configured base, a doubled channel or a control capability.
+    if(!context || localTenthsLb<0 || peerTenthsLb<0 || localTenthsLb>maximumCableForceTenthsLb ||
+       peerTenthsLb>maximumCableForceTenthsLb || localTenthsLb+peerTenthsLb>maximumCableForceTenthsLb) {
+        clearTwinMeasuredForce();return;
+    }
+    twinMeasuredForce_=TwinMeasuredForceObservation{localTenthsLb+peerTenthsLb,now_,*context};
+    traceLiveForce();
 }
 bool PhysicalSession::twinCounterContext() const {
     return !readOnlyProbe_ && primaryTwinFresh() && report_.loadStateKnown && report_.loaded &&
         !report_.autoLoadArmed && report_.revision && now_>=report_.receivedAtMs && now_-report_.receivedAtMs<=stateFreshMs;
 }
+bool PhysicalSession::twinPresentationContext() const {
+    if(twinCounterContext()) return true;
+    // Reports c3520b52/4ac675b8 show this exact post-Auto display sequence.
+    // A003 remains an unknown control motor word; no low-bit normalization.
+    const auto current=[&](uint16_t id) {
+        const auto found=values_.find(id);
+        return found!=values_.end() && found->second.at>twinTopologyAt_ && fresh(id).has_value();
+    };
+    return !readOnlyProbe_ && primaryTwinFresh() && twinAutoPresentationEpoch_==twinTopologyAt_ &&
+        current(motor) && current(autoLoadStatus) && current(workout) &&
+        (fresh(motor)==0xa003 || fresh(motor)==pairedAutoMode) && fresh(autoLoadStatus)==14 && fresh(workout)==1;
+}
+void PhysicalSession::observeTwinAutoPresentation() {
+    if(!readOnlyProbe_ && primaryTwinFresh() && report_.loadStateKnown && report_.loaded &&
+       fresh(motor)==pairedAutoMode && fresh(autoLoadStatus)==pairedAutoComplete && fresh(workout)==1 &&
+       values_.at(motor).at>twinTopologyAt_ && values_.at(autoLoadStatus).at>twinTopologyAt_ &&
+       values_.at(workout).at>twinTopologyAt_ && twinAutoPresentationEpoch_!=twinTopologyAt_) {
+        twinAutoPresentationEpoch_=twinTopologyAt_;twinAutoFirstRepPending_=true;
+    }
+}
+bool PhysicalSession::pollTwinIdleSetting() {
+    if(busy() || !twinPresentationContext() || twinAutoFirstRepPending_ || twinIdleSettingProbed_ ||
+       !twinIdleSince_ || !twinRepPhase_ || twinRepPhase_->value!=0 || now_<twinRepPhase_->at ||
+       now_-twinRepPhase_->at>motionFreshMs || twinRepPhase_->at-*twinIdleSince_<idleSettingReadAfterMs) return false;
+    // One isolated optional read per loaded presentation. Never retry an
+    // unsupported field or join it to required safety/control responses.
+    twinIdleSettingProbed_=true;twinIdleSettingRequest_=TwinIdleSettingRequest{now_,twinTopologyAt_};
+    if(!read({idleToRestDuration})) twinIdleSettingRequest_.reset();
+    return true;
+}
 const PhysicalSession::TimedTwinCounters* PhysicalSession::twinCountersForDisplay() const {
-    if(!twinCounterContext()) return nullptr;
+    if(!twinPresentationContext()) return nullptr;
     const auto current=[&](const auto& counter) {
         return counter && counter->at>twinTopologyAt_ && now_>=counter->at && now_-counter->at<=twinCounterDisplayMs;
     };
@@ -517,50 +578,18 @@ bool PhysicalSession::read(std::initializer_list<uint16_t> ids) {
     for(auto id:ids) append16(b,id);
     return send(0x0f,b);
 }
-std::optional<PhysicalSession::RuntimeTargetContext> PhysicalSession::runtimeTargetContext() const {
+bool PhysicalSession::standaloneForceContext() const {
     if(readOnlyProbe_ || !standalone() || fresh(workout)!=1 ||
-       !report_.loadStateKnown || !report_.loaded || report_.autoLoadArmed) return {};
-    const auto m=fresh(motor),u=fresh(unit),w=fresh(base);
-    if(!m || !u || !w || (*u!=0 && *u!=1) ||
-       (freshMotorMode()==autoLoadMotorMode && fresh(autoLoadStatus)!=autoLoadComplete)) return {};
-    return RuntimeTargetContext{*m,*u,*w};
+       !report_.loadStateKnown || !report_.loaded || report_.autoLoadArmed) return false;
+    const auto raw=fresh(motor),units=fresh(unit),weight=fresh(base);
+    return raw && weight && (units==0 || units==1) &&
+        (freshMotorMode()!=autoLoadMotorMode || fresh(autoLoadStatus)==autoLoadComplete);
 }
-bool PhysicalSession::runtimeTargetCurrent(const RuntimeTargetObservation& sample,
-                                           const RuntimeTargetContext& context, uint64_t maximumAgeMs) const {
-    if(!(sample.context==context) || now_<sample.at || now_-sample.at>maximumAgeMs) return false;
-    if(now_-sample.at<=liveTargetFreshMs) return true;
-    // Bridge an absent target only while AA81 still confirms the same phase.
-    return motionAt_ && now_>=motionAt_ && now_-motionAt_<=motionFreshMs &&
-        sample.phaseRevision==liveTargetPhaseRevision_ &&
-        (!workoutStatus_ || *workoutStatus_==2);
-}
-void PhysicalSession::clearRuntimeTargets() {
-    runtimeTarget_.reset();
-    singleMotorTarget_.reset();
-    singleMotorTargetPending_.reset();
-}
-bool PhysicalSession::pollSingleMotorTarget() {
-    const auto context=runtimeTargetContext();
-    if(!context || (runtimeTarget_ && runtimeTargetCurrent(*runtimeTarget_,*context,liveTargetFreshMs)) ||
-       !motionAt_ || now_<motionAt_ || now_-motionAt_>motionFreshMs) return false;
-    if(singleMotorTargetUnanswered_>=singleMotorTargetMissLimit &&
-       (!singleMotorTargetReplies_ || !singleMotorTargetReadAt_ || now_<*singleMotorTargetReadAt_ ||
-        now_-*singleMotorTargetReadAt_<singleMotorTargetRecoveryMs)) return false;
-    if(singleMotorTargetPending_ && now_>=singleMotorTargetPending_->at &&
-       now_-singleMotorTargetPending_->at<=liveTargetFreshMs) return false;
-    // Use every other paced turn at most after a valid reply on this link.
-    const auto spacing=singleMotorTargetReplies_ ? supportedMotorTargetReadSpacingMs : singleMotorTargetReadSpacingMs;
-    if(singleMotorTargetReadAt_ && now_>=*singleMotorTargetReadAt_ &&
-       now_-*singleMotorTargetReadAt_<spacing) return false;
-    // Isolate the optional read from all control writes and required state
-    // groups. An unsupported register gets a small, finite probe budget.
-    // Once supported, a temporary outage gets a slow recovery check.
-    singleMotorTargetReadAt_=now_;
-    singleMotorTargetPending_=MotorTargetRequest{now_,*context,liveTargetPhaseRevision_};
-    if(singleMotorTargetUnanswered_<singleMotorTargetMissLimit) ++singleMotorTargetUnanswered_;
-    countTrace(singleMotorTargetReads_);
-    if(!read({motorTarget})) singleMotorTargetPending_.reset();
-    return true;
+void PhysicalSession::observeStandaloneForce(std::optional<int> tenthsLb) {
+    if(tenthsLb && *tenthsLb>=0 && *tenthsLb<=maximumCableForceTenthsLb && standaloneForceContext()) {
+        standaloneForce_=Observed{*tenthsLb,now_};
+        traceLiveForce();
+    } else standaloneForce_.reset();
 }
 bool PhysicalSession::writeParameter(uint16_t id,int value,int bytes) {
     if(readOnlyProbe_) return false;
@@ -612,8 +641,10 @@ void PhysicalSession::notification(const std::string& uuid,const Bytes& bytes) {
         if(f.command==0xb4) {
             const auto runtime=decodeRuntimeTarget(f);
             const auto pairedRuntime=decodeTwinRuntime(f);
-            if(f.type==0x04 && f.sender==0x10 && f.receiver==0xaa && f.protocol>=0x10 && f.protocol<=0x12 && !pairedRuntime)
+            if(f.type==0x04 && f.sender==0x10 && f.receiver==0xaa && f.protocol>=0x10 && f.protocol<=0x12 && !pairedRuntime) {
                 pairedMotionUsableForEdit_=false;
+                clearTwinMeasuredForce();
+            }
             if(accepted_ && f.receiver==0xaa) {
                 ++runtimeTargetFrames_;runtimeTargetSource_=f.protocol;runtimeTargetBytes_=f.payload.size();
                 runtimeTargetShapeValid_=runtime.has_value() || pairedRuntime.has_value();
@@ -674,14 +705,8 @@ std::string PhysicalSession::bleTraceState() const {
         " IC/EO="+raw(chains)+"/"+raw(eccentric)+" pct="+raw(accessoryDisplayPercent)+
         "/"+raw(percentParameter(true))+"/"+raw(percentParameter(false))+
         " auto21272/21389/21447="+raw(autoLoadEnabled,true)+"/"+raw(autoLoadSafetyEnabled,true)+"/"+raw(autoLoadStatus,true);
-    if(twinMotorTargetReads_) {
-        state+=" 20859="+std::to_string(twinMotorTargetReplies_)+"/"+std::to_string(twinMotorTargetReads_);
-        if(twinMotorTargetMin_)
-            state+="["+std::to_string(*twinMotorTargetMin_)+","+std::to_string(*twinMotorTargetMax_)+"]";
-    }
-    if(singleMotorTargetReads_)
-        state+=" MC20859="+std::to_string(singleMotorTargetReplies_)+"/"+std::to_string(singleMotorTargetReads_)+
-            "["+(singleMotorTargetLastValue_ ? std::to_string(*singleMotorTargetLastValue_) : "no reply")+"]";
+    if(bleTrace_->countdownReads || bleTrace_->countdownReplies)
+        state+=" C21448="+std::to_string(bleTrace_->countdownReplies)+"/"+std::to_string(bleTrace_->countdownReads);
     if(bleTrace_->rate || bleTrace_->mask)
         state+=" Hz/mask="+(bleTrace_->rate ? std::to_string(*bleTrace_->rate) : "-")+
             "/"+(bleTrace_->mask ? std::to_string(*bleTrace_->mask) : "-");
@@ -690,6 +715,12 @@ std::string PhysicalSession::bleTraceState() const {
     if(bleTrace_->returnMarkers)
         state+=" end/start="+std::to_string(bleTrace_->returnEndpoints)+"/"+
             std::to_string(bleTrace_->returnMarkers)+bleTrace_->returnGate;
+    if(bleTrace_->forceSamples) {
+        const auto span=bleTrace_->lastForceAt-bleTrace_->firstForceAt;
+        const auto summary=" force="+std::to_string(bleTrace_->forceSamples)+"/"+
+            std::to_string(span)+"ms gap="+std::to_string(bleTrace_->longestForceGapMs)+"ms";
+        if(state.size()+summary.size()<=EventLog::maximumMessageBytes) state+=summary;
+    }
     return state;
 }
 std::vector<std::string> PhysicalSession::bleTraceReport() const {
@@ -831,6 +862,21 @@ void PhysicalSession::traceFrame(size_t channel,const Frame& f) {
         traceSample(TraceSampleKind::IdleOrProgress,channel,f,{{0,2},{38,4}});
     }
 }
+void PhysicalSession::traceLiveForce() {
+    if(!bleTrace_) return;
+    auto& trace=*bleTrace_;
+    if(!trace.forceSamples || trace.forceLink!=trace.links || now_<trace.lastForceAt) {
+        trace.forceLink=trace.links;
+        trace.firstForceAt=now_;
+        trace.forceSamples=0;
+        trace.longestForceGapMs=0;
+    } else {
+        const auto gap=uint32_t(std::min<uint64_t>(now_-trace.lastForceAt,UINT32_MAX));
+        trace.longestForceGapMs=std::max(trace.longestForceGapMs,gap);
+    }
+    trace.lastForceAt=now_;
+    countTrace(trace.forceSamples);
+}
 void PhysicalSession::traceReturnBoundary(bool endpoint) {
     if(!bleTrace_ || readOnlyProbe_ || !standalone()) return;
     auto& trace=*bleTrace_;
@@ -852,6 +898,7 @@ void PhysicalSession::apply(const Frame& f) {
     if(!accepted_) return;
     if(f.command==0xb4) {
         if(const auto sample=decodeTwinRuntime(f)) {
+            observeTwinMeasuredForce(sample->localForceTenthsLb,sample->peerForceTenthsLb);
             if(primaryTwinFresh()) {
                 pairedMotion_=true;motionAt_=now_;++motionRevision_;
                 motionPosition_=sample->localPositionMm;motionVelocity_=sample->localVelocityMmPerSecond;
@@ -877,15 +924,7 @@ void PhysicalSession::apply(const Frame& f) {
         }
         const auto decoded=decodeRuntimeTarget(f);
         if(!decoded) return;
-        runtimeTarget_.reset();
-        const auto context=runtimeTargetContext();
-        if(decoded->targetTenthsLb && context) {
-            runtimeTarget_=RuntimeTargetObservation{*decoded->targetTenthsLb,now_,*context,liveTargetPhaseRevision_};
-            // A streamed target supersedes an older motor observation and any
-            // read that was issued before the stream resumed.
-            singleMotorTarget_.reset();
-            singleMotorTargetPending_.reset();
-        }
+        observeStandaloneForce(decoded->forceTenthsLb);
         updateReport();return;
     }
     if(f.command==twinStatusCommand) {
@@ -923,7 +962,7 @@ void PhysicalSession::apply(const Frame& f) {
                 if(scopeChanged && standaloneTrainingSeen_ && !standaloneTwinJoinedAt_ &&
                    decoded->state==twinStatusPaired && decoded->role!=TwinStatusRole::Unknown)
                     standaloneTwinJoinedAt_=now_;
-                clearRuntimeTargets();
+                standaloneForce_.reset();
                 clearRepBoundary();automaticWeightWindow_.reset();
                 singleAutoFollowup_=SingleAutoFollowup::None;
                 motionAt_=0;pairedMotion_=pairedMotionUsableForEdit_=false;
@@ -950,7 +989,7 @@ void PhysicalSession::apply(const Frame& f) {
             clearTwinDisplayTelemetry();
             twinAa81Tails_={};
             directIdle_.reset();directWorkout_.reset();
-            clearRuntimeTargets();
+            standaloneForce_.reset();
             clearRepBoundary();
             if(automaticWeightWindow_) cancelWrites("Drop stopped: device changed");
             singleAutoFollowup_=SingleAutoFollowup::None;
@@ -1005,9 +1044,12 @@ void PhysicalSession::apply(const Frame& f) {
         // Only retain presence for a paired identifier; do not log/persist it.
         decoded[id]=id==pairedDevice ? int64_t(value!=0) :
             (id==chainsPercent || id==eccentricPercent) ? int32_t(value) :
-            (id==eccentric || id==liveWireWeight || id==motorTarget) ? int16_t(value) : int64_t(value);
+            (id==eccentric || id==liveWireWeight) ? int16_t(value) : int64_t(value);
     }
     if(at!=p.size()) return;
+    decoded.erase(motorTarget);
+    decoded.erase(coworkerForceSum);
+    if(decoded.empty()) return;
     if(f.command==0x0f) {
         pairedReadSupported_=pairedReadSupported_ || decoded.count(pairedDevice)!=0;
         autoUnloadReadSupported_=autoUnloadReadSupported_ || decoded.count(autoUnloadHoldTime)!=0;
@@ -1018,34 +1060,6 @@ void PhysicalSession::apply(const Frame& f) {
         if(bleTrace_ && f.command==0x0f) {
             if(pair.first==telemetryRate) bleTrace_->rate=pair.second;
             if(pair.first==telemetrySubscribe) bleTrace_->mask=pair.second;
-        }
-        if(pair.first==motorTarget) {
-            // Fresh same-context replies may supply a local display target.
-            // Keep the unverified Twin scope confined to diagnostics.
-            if(f.command==0x0f && f.type==0x08 && count==1 && singleMotorTargetPending_) {
-                const auto request=*singleMotorTargetPending_;
-                singleMotorTargetPending_.reset();
-                const auto context=runtimeTargetContext();
-                if(context && *context==request.context && now_>=request.at &&
-                   now_-request.at<=liveTargetFreshMs) {
-                    singleMotorTargetLastValue_=int(pair.second);
-                    if(pair.second>=0 && pair.second<=maximumRuntimeTargetTenthsLb) {
-                        singleMotorTarget_=RuntimeTargetObservation{int(pair.second),now_,*context,request.phaseRevision};
-                        singleMotorTargetUnanswered_=0;
-                        countTrace(singleMotorTargetReplies_);
-                    } else singleMotorTarget_.reset();
-                }
-            }
-            if(f.command==0x0f && count==1 && twinMotorTargetPending_ && twinMotorTargetReadAt_ &&
-               *twinMotorTargetReadAt_>twinTopologyAt_ && now_>=*twinMotorTargetReadAt_ &&
-               now_-*twinMotorTargetReadAt_<=motionFreshMs && twinCounterContext()) {
-                twinMotorTargetPending_=false;
-                const int value=int(pair.second);
-                twinMotorTargetMin_=std::min(value,twinMotorTargetMin_.value_or(value));
-                twinMotorTargetMax_=std::max(value,twinMotorTargetMax_.value_or(value));
-                ++twinMotorTargetReplies_;
-            }
-            continue;
         }
         if(pair.first==motor) {
             if(f.command==0x0f) directMotor_=Observed{pair.second,now_};
@@ -1062,6 +1076,19 @@ void PhysicalSession::apply(const Frame& f) {
         }
         const auto previous=values_.find(pair.first);
         const bool changed=previous==values_.end() || previous->second.value!=pair.second;
+        if(twinObserved_ && !readOnlyProbe_ && pair.first==autoLoadStatus) {
+            if(pair.second!=autoLoadCountdownPhase) {
+                twinCountdownPhaseAt_.reset();twinCountdownProbes_=0;
+            } else if(primaryTwinFresh() && (!twinCountdownPhaseAt_ || *twinCountdownPhaseAt_<=twinTopologyAt_ ||
+                       changed || now_<previous->second.at || now_-previous->second.at>stateFreshMs)) {
+                // Establish a countdown epoch. Repeated status 12 polls must not
+                // immediately invalidate an adjacent direct countdown reply.
+                twinCountdownPhaseAt_=now_;twinCountdownProbes_=0;
+            }
+        }
+        if(bleTrace_ && twinCountdownPhaseAt_ && pair.first==autoLoadCountdown &&
+           f.command==0x0f && pair.second>=0 && pair.second<=autoLoadCountdownMaximumMs)
+            countTrace(bleTrace_->countdownReplies);
         if(pair.first==mountLock) {
             if(pair.second!=releasedMount) mountReleasedAt_.reset();
             else if(fresh(mountLock)==securedMount && (standalone() ||
@@ -1077,6 +1104,7 @@ void PhysicalSession::apply(const Frame& f) {
             pair.first==accessoryDisplayPercent || pair.first==mountLock || pair.first==voidLock || pair.first==childLock ||
             pair.first==otaState || pair.first==maxForce || pair.first==twin || pair.first==remoteCoworker || pair.first==pairedDevice;
         if(changed && controlContext) {
+            if(twinObserved_) clearTwinMeasuredForce();
             clearRepBoundary();
             if(automaticWeightWindow_) cancelWrites("Drop stopped: device changed");
         }
@@ -1084,7 +1112,7 @@ void PhysicalSession::apply(const Frame& f) {
            pair.first==autoLoadStatus || pair.first==twin || pair.first==remoteCoworker || pair.first==pairedDevice ||
            pair.first==chains || pair.first==eccentric || pair.first==chainsPercent || pair.first==eccentricPercent ||
            pair.first==inverse || pair.first==mountain || pair.first==extraMode || pair.first==accessoryDisplayPercent))
-            clearRuntimeTargets();
+            standaloneForce_.reset();
         values_[pair.first]={pair.second,now_};
         if(pair.first==motor && primaryRouteKnown()) {
             if(pair.second==0 || pair.second==1 || pair.second==pairedUnloaded || pair.second==pairedLoaded || pair.second==pairedAutoMode)
@@ -1126,6 +1154,14 @@ void PhysicalSession::apply(const Frame& f) {
             twinStatus_.reset();twinReplyAccepted_=false;twinTopologyAt_=now_;
             diagnostic("Twin topology quarantined: newer relationship state");
         }
+    }
+    if(f.command==0x0f && decoded.count(idleToRestDuration) && twinIdleSettingRequest_) {
+        const auto request=*twinIdleSettingRequest_;
+        const auto seconds=decoded.at(idleToRestDuration);
+        if(request.epoch==twinTopologyAt_ && now_>=request.at && now_-request.at<=writeConfirmationMs &&
+           twinPresentationContext() && seconds>=3 && seconds<=15)
+            twinIdleSetting_=Observed{seconds,now_};
+        twinIdleSettingRequest_.reset();
     }
     // Evaluate motor confirmation after the whole response: the map visits
     // motor before Auto Load status. Report 5a65d590 showed motor 0 arriving
@@ -1174,9 +1210,14 @@ void PhysicalSession::applyTelemetry(const Frame& f) {
     // Paired B4 is separately decoded. Standalone phase/completed-rep words
     // must not manufacture paired completion or automatic drop events.
     if(twinObserved_) {
-        const bool displayContext=twinCounterContext() && now_>twinTopologyAt_;
+        const bool displayContext=twinPresentationContext() && now_>twinTopologyAt_;
         if(!displayContext) twinIdleSince_.reset();
         if(const auto counters=decodeExtendedTwinCounters(f)) {
+            // Albert c4f2884 voltra_protocol.cpp:285-299 maps this exact
+            // extended layout's local/peer motion blocks to measured 0.1 LB.
+            // Frame runtime offsets9/44 become payload offsets11/46 after
+            // the81/42 prefix; no tail/target word is used as cable force.
+            observeTwinMeasuredForce(u16(p,11),u16(p,46));
             ++twinAa81Decoded_;
             if(displayContext) {
                 twinAa81Counters_=TimedTwinCounters{{counters->set,counters->rep},now_};
@@ -1189,6 +1230,7 @@ void PhysicalSession::applyTelemetry(const Frame& f) {
                     else if(!twinIdleSince_ || !twinRepPhase_ || now_<twinRepPhase_->at ||
                             now_-twinRepPhase_->at>motionFreshMs) twinIdleSince_=now_;
                     twinRepPhase_=Observed{counters->phase,now_};
+                    if(counters->phase==1 || counters->phase==3) twinAutoFirstRepPending_=false;
                 }
                 // Albert c4f2884 notes an optional two-byte Twin trailer.
                 // The exact 68-byte Steven profile is validated above, but
@@ -1204,6 +1246,7 @@ void PhysicalSession::applyTelemetry(const Frame& f) {
             // standalone control, drop and rest logic.
             const auto phase=p[4]<=uint8_t(TwinWorkoutPhase::Unloading)
                 ? std::optional<TwinWorkoutPhase>(static_cast<TwinWorkoutPhase>(p[4])) : std::nullopt;
+            if(phase==TwinWorkoutPhase::Unloaded || phase==TwinWorkoutPhase::Unloading) clearTwinMeasuredForce();
             if(phase) ++twinAa80Decoded_;
             if(displayContext) {
                 if(phase!=TwinWorkoutPhase::InProgress || (twinWorkoutPhase_ && phase!=twinWorkoutPhase_)) {
@@ -1212,8 +1255,12 @@ void PhysicalSession::applyTelemetry(const Frame& f) {
                 }
                 if(phase!=twinWorkoutPhase_) diagnostic("Twin workout status="+std::to_string(p[4]));
                 twinWorkoutPhase_=phase;
+                if(phase==TwinWorkoutPhase::Unloaded || phase==TwinWorkoutPhase::Resting ||
+                   phase==TwinWorkoutPhase::Unloading) twinAutoFirstRepPending_=false;
             }
-        } else if(!p.empty() && p[0]==0x81) twinIdleSince_.reset();
+        } else if(!p.empty() && p[0]==0x81) {
+            clearTwinMeasuredForce();twinIdleSince_.reset();
+        }
         return;
     }
     // SDK 79f6c55's on-device validated AA subtypes. Per-rep means are NOT
@@ -1224,7 +1271,6 @@ void PhysicalSession::applyTelemetry(const Frame& f) {
             if(automaticWeightWindow_) cancelWrites("Drop stopped: motion unavailable");
             updateReport();return;
         }
-        ++liveTargetPhaseRevision_;
         if(automaticWeightWindow_) cancelWrites("Drop stopped: movement resumed");
         if(p[2]==1) clearRepBoundary();
         else completedRepWindow_=false;
@@ -1267,11 +1313,12 @@ void PhysicalSession::applyTelemetry(const Frame& f) {
         completedReps_=u16(p,15);telemetryAt_=now_;
         // A repeated close/summary for this set must not restart the rest clock.
         if(completedSets_ && *completedReps_>0 && closedSet_!=completedSets_) {
-            closedSet_=completedSets_;setEndedAt_=now_;++setEndRevision_;++liveTargetPhaseRevision_;
+            closedSet_=completedSets_;setEndedAt_=now_;++setEndRevision_;
         }
         Serial.printf("VOLTRA set summary set=%d reps=%d\n",completedSets_.value_or(-1),*completedReps_);
     } else if(p.size()==45 && p[0]==0x81 && p[1]==0x2b) {
         if(p[2]>3) {
+            if(f.type==0x04) standaloneForce_.reset();
             clearRepBoundary();motionAt_=0;
             if(automaticWeightWindow_) cancelWrites("Drop stopped: motion unavailable");
             updateReport();return;
@@ -1279,16 +1326,19 @@ void PhysicalSession::applyTelemetry(const Frame& f) {
         // kirby 8e1ea1c counters; SDK 79f6c55 live sensor offsets (frame - 11).
         const int rep=int(p[4])*256+p[5];
         if(rep>10000) {
+            if(f.type==0x04) standaloneForce_.reset();
             clearRepBoundary();motionAt_=0;
             if(automaticWeightWindow_) cancelWrites("Drop stopped: motion unavailable");
             updateReport();return;
         }
         const bool continuous=motionAt_ && now_>=motionAt_ && now_-motionAt_<=motionFreshMs;
         const auto previousPhase=motionPhase_;
-        if(!continuous || previousPhase!=p[2] || deviceSet_!=p[3] || deviceRep_!=rep) ++liveTargetPhaseRevision_;
         deviceSet_=p[3];deviceRep_=rep;telemetryAt_=motionAt_=now_;++motionRevision_;
         pairedMotion_=pairedMotionUsableForEdit_=false;peerMotionVelocity_=0;
         motionPhase_=p[2];motionForce_=u16(p,11);motionPosition_=u16(p,13);motionVelocity_=int16_t(u16(p,15));
+        if(f.type==0x04)
+            observeStandaloneForce(motionForce_!=0xffff && motionPosition_!=0xffff
+                ? std::optional<int>(motionForce_) : std::nullopt);
         const bool stationary=std::abs(motionVelocity_)<=stationarySpeedMmPerSec;
         if(completedRepWindow_ && (!continuous || motionPhase_!=0 || !stationary ||
            repSet_!=deviceSet_ || completedRep_!=uint32_t(rep) ||
@@ -1327,7 +1377,6 @@ void PhysicalSession::applyTelemetry(const Frame& f) {
     } else if(p.size()==39 && p[0]==0x80 && p[1]==0x25 && p[2]==1 && p[3]==0) {
         // Retain unknown values as unknown phases, never the previous active
         // phase. Readiness accepts only the explicitly recognized states.
-        if(workoutStatus_!=p[4]) ++liveTargetPhaseRevision_;
         workoutStatus_=p[4];
         if(*workoutStatus_!=2) {
             clearRepBoundary();
@@ -1418,11 +1467,12 @@ void PhysicalSession::updateReadback() {
 }
 void PhysicalSession::updateReport() {
     const bool wasLoaded=report_.loadStateKnown && report_.loaded;
+    const bool autoPresentationTracked=twinAutoPresentationEpoch_==twinTopologyAt_ && primaryTwinFresh();
     report_={};
     updateReadback();
     if(report_.twinDetected && !commandFailed_) status_.clear();
     const auto w=fresh(base),rawMotor=fresh(motor),m=freshMotorMode(),mode=fresh(workout),u=fresh(unit);
-    if(!w || !rawMotor || !mode || !u || (*u!=0 && *u!=1)) {clearRuntimeTargets();clearRepBoundary();return;}
+    if(!w || !rawMotor || !mode || !u || (*u!=0 && *u!=1)) {standaloneForce_.reset();clearRepBoundary();return;}
     // Ryan dff6227 documents readback 0/1, distinct from write commands 4/5.
     // The October 18 unloaded capture reports 0. Retain recognized legacy
     // report values, but never turn an unknown value into an unloaded state.
@@ -1431,7 +1481,8 @@ void PhysicalSession::updateReport() {
     const int autoComplete=twinObserved_ ? pairedAutoComplete : autoLoadComplete;
     const bool knownAuto=m==autoMode && autoState && *autoState>=autoLoadWaiting && *autoState<=autoComplete;
     if(*mode!=1 || !m || (*m!=0 && *m!=1 && *m!=4 && *m!=5 && *m!=38 && *m!=39 && !knownAuto)) {
-        clearRuntimeTargets();
+        if(*mode!=1) clearTwinDisplayTelemetry();
+        standaloneForce_.reset();
         clearRepBoundary();
         // A newly unknown/non-training mode must invalidate the previous report
         // immediately. The weight target then remains an unconditional unload,
@@ -1448,7 +1499,10 @@ void PhysicalSession::updateReport() {
     if(primaryTwinFresh() && values_[workout].at>twinTopologyAt_) standaloneTrainingSeen_=false;
     report_.loadStateKnown=standalone() || primaryTwinFresh();
     const bool loaded=*m==1 || *m==5 || *m==39 || (knownAuto && *autoState==autoComplete);
-    if(report_.loadStateKnown && (!loaded || !wasLoaded)) {
+    const bool autoPresentationInterim=autoPresentationTracked && rawMotor==pairedAutoMode &&
+        autoState==14 && *mode==1;
+    if(report_.loadStateKnown && ((!loaded && !autoPresentationInterim) ||
+       (!wasLoaded && !autoPresentationTracked))) {
         clearTwinDisplayTelemetry();
     }
     if(report_.loadStateKnown && loaded && !wasLoaded) {
@@ -1459,14 +1513,18 @@ void PhysicalSession::updateReport() {
     }
     report_.loaded=report_.loadStateKnown && loaded;
     report_.autoLoadArmed=report_.loadStateKnown && (*m==38 || (knownAuto && *autoState!=autoComplete));
+    observeTwinAutoPresentation();
     if(!report_.loaded || report_.autoLoadArmed) clearRepBoundary();
-    if(!runtimeTargetContext()) clearRuntimeTargets();
+    if(!standaloneForceContext()) standaloneForce_.reset();
     report_.autoLoadPhase.reset();report_.autoLoadCountdownMs.reset();report_.autoLoadCountdownAtMs=0;
     if(knownAuto || (*m==38 && autoState && *autoState>=autoLoadWaiting && *autoState<=autoComplete))
         report_.autoLoadPhase=int(*autoState);
     const auto countdown=values_.find(autoLoadCountdown);
-    if(report_.autoLoadArmed && report_.autoLoadPhase==12 && countdown!=values_.end() &&
-       countdown->second.at>=values_[autoLoadStatus].at &&
+    const auto earliestCountdown=twinObserved_ ? twinCountdownPhaseAt_ :
+        report_.autoLoadPhase==autoLoadCountdownPhase ? std::optional<uint64_t>(values_[autoLoadStatus].at) : std::nullopt;
+    if(report_.autoLoadArmed && report_.autoLoadPhase==autoLoadCountdownPhase && countdown!=values_.end() &&
+       earliestCountdown && countdown->second.at>=*earliestCountdown &&
+       (!twinObserved_ || *earliestCountdown>twinTopologyAt_) &&
        now_>=countdown->second.at && now_-countdown->second.at<=autoLoadCountdownFreshMs &&
        countdown->second.value>=0 && countdown->second.value<=autoLoadCountdownMaximumMs) {
         report_.autoLoadCountdownMs=int(countdown->second.value);report_.autoLoadCountdownAtMs=countdown->second.at;
@@ -1528,28 +1586,30 @@ void PhysicalSession::updateReport() {
 }
 TrainingReport PhysicalSession::trainingReport() const {
     auto result=report_;
-    if(const auto context=runtimeTargetContext()) {
-        const auto* target=runtimeTarget_ && runtimeTargetCurrent(*runtimeTarget_,*context,liveTargetDisplayMs)
-            ? &*runtimeTarget_ : nullptr;
-        // Prefer the fresh stream. Once it needs grace, show a newer exact
-        // isolated reply immediately instead of keeping the older reading.
-        if(singleMotorTarget_ && runtimeTargetCurrent(*singleMotorTarget_,*context,liveTargetDisplayMs) &&
-           (!target || (now_-target->at>liveTargetFreshMs && singleMotorTarget_->at>target->at)))
-            target=&*singleMotorTarget_;
-        if(target) {
-            result.liveTargetTenthsLb=target->tenthsLb;
-            result.liveTargetAtMs=target->at;
-        }
+    if(standaloneForce_ && standaloneForceContext() &&
+       now_>=standaloneForce_->at && now_-standaloneForce_->at<=liveForceFreshMs) {
+        result.liveForceTenthsLb=int(standaloneForce_->value);
+        result.liveForceAtMs=standaloneForce_->at;
+    }
+    if(const auto context=twinMeasuredForceContext(); context && twinMeasuredForce_ &&
+       twinMeasuredForce_->context==*context && now_>=twinMeasuredForce_->at &&
+       now_-twinMeasuredForce_->at<=liveForceFreshMs) {
+        result.liveForceTenthsLb=twinMeasuredForce_->tenthsLb;
+        result.liveForceAtMs=twinMeasuredForce_->at;
     }
     result.autoLoadSupported=result.autoLoadSupported && autoLoadConfigurationReady();
     if(const auto* counters=twinCountersForDisplay()) result.twinDisplayCounters=counters->value;
-    if(twinCounterContext()) {
+    result.twinWorkoutPresentationReady=twinPresentationContext();
+    result.twinAutoFirstRepPending=twinAutoFirstRepPending_;
+    if(result.twinWorkoutPresentationReady) {
         result.twinWorkoutPhase=twinWorkoutPhase_;
         if(twinRepPhase_ && twinRepPhase_->at>twinTopologyAt_ && now_>=twinRepPhase_->at &&
            now_-twinRepPhase_->at<=motionFreshMs) {
             result.twinRepActive=twinRepPhase_->value!=0;
             if(twinIdleSince_) result.twinRepIdleMs=twinRepPhase_->at-*twinIdleSince_;
         }
+        if(twinIdleSetting_ && now_>=twinIdleSetting_->at && now_-twinIdleSetting_->at<=idleSettingFreshMs)
+            result.twinIdleToRestSeconds=int(twinIdleSetting_->value);
     }
     result.completedRepWindow=result.completedRepWindow && completedRepWindow_;
     if(!motionAt_ || now_<motionAt_ || now_-motionAt_>motionFreshMs) result.completedRepWindow=false;
@@ -1647,10 +1707,6 @@ std::string PhysicalSession::diagnosticState() const {
         };
         text+=" aa81Tail={pull="+sample(twinAa81Tails_[0])+" return="+sample(twinAa81Tails_[1])+"}";
     }
-    if(twinMotorTargetReads_) {
-        text+=" target20859="+std::to_string(twinMotorTargetReplies_)+"/"+std::to_string(twinMotorTargetReads_);
-        if(twinMotorTargetMin_) text+="["+std::to_string(*twinMotorTargetMin_)+","+std::to_string(*twinMotorTargetMax_)+"]";
-    }
     text+=" twinLatch="+std::to_string(twinObserved_)+" A7={seen="+std::to_string(twinReplySeen_)+
         " bytes="+std::to_string(twinReplyBytes_)+" accepted="+std::to_string(twinReplyAccepted_)+
         " ownMatch="+std::to_string(twinReplyOwnMatch_)+" state="+(twinStatus_ ? std::to_string(twinStatus_->state) : "unknown")+
@@ -1670,8 +1726,7 @@ std::string PhysicalSession::diagnosticState() const {
     }
     text+=" B4={seen="+std::to_string(runtimeTargetFrames_)+" source="+std::to_string(runtimeTargetSource_)+
         " bytes="+std::to_string(runtimeTargetBytes_)+" shape="+std::to_string(runtimeTargetShapeValid_)+
-        " targetTenthsLb="+(runtimeTarget_ ? std::to_string(runtimeTarget_->tenthsLb) : "missing")+
-        " ageMs="+(runtimeTarget_ && now_>=runtimeTarget_->at ? std::to_string(now_-runtimeTarget_->at) : "missing")+"}";
+        "}";
     text+=" phase="+(workoutStatus_ ? std::to_string(*workoutStatus_) : "unknown")+
         " forceTenthsLb="+std::to_string(motionForce_)+" posMm="+std::to_string(motionPosition_)+
         " motionAgeMs="+(motionAt_ ? std::to_string(now_>=motionAt_ ? now_-motionAt_ : 0) : "missing");
@@ -1962,7 +2017,14 @@ void PhysicalSession::pollWorkoutExit() {
 }
 void PhysicalSession::tick(uint64_t now) {
     now_=now;if(!connected_) return;
-    if(twinIdleSince_ && (!twinCounterContext() || !twinRepPhase_ ||
+    if(twinMeasuredForce_) {
+        const auto context=twinMeasuredForceContext();
+        if(!context || !(twinMeasuredForce_->context==*context) || now_<twinMeasuredForce_->at ||
+           now_-twinMeasuredForce_->at>liveForceFreshMs) clearTwinMeasuredForce();
+    }
+    if(standaloneForce_ && (now_<standaloneForce_->at || now_-standaloneForce_->at>liveForceFreshMs ||
+       !standaloneForceContext())) standaloneForce_.reset();
+    if(twinIdleSince_ && (!twinPresentationContext() || !twinRepPhase_ ||
        now_<twinRepPhase_->at || now_-twinRepPhase_->at>motionFreshMs)) twinIdleSince_.reset();
     if(!motionAt_ || now_<motionAt_ || now_-motionAt_>motionFreshMs) clearRepBoundary();
     if(automaticWeightWindow_ && !automaticWeightWindowCurrent()) cancelWrites("Drop stopped: motion window passed");
@@ -2053,17 +2115,6 @@ void PhysicalSession::tick(uint64_t now) {
         if(!twinPollAt_ || now_-twinPollAt_>=criticalPollIntervalMs) {
             twinPollAt_=now_;send(twinStatusCommand,{});return;
         }
-        if(!busy() && twinCounterContext() && twinAa81Counters_ &&
-           now_>=twinAa81Counters_->at && now_-twinAa81Counters_->at<=motionFreshMs &&
-           twinMotorTargetReads_<twinMotorTargetReadLimit &&
-           (!twinMotorTargetReadAt_ || now_-*twinMotorTargetReadAt_>=twinMotorTargetReadSpacingMs)) {
-            // Optional and isolated behind control-state deadlines. Unsupported
-            // motors cannot cause a required state read to fail.
-            ++twinMotorTargetReads_;
-            twinMotorTargetReadAt_=now_;twinMotorTargetPending_=true;
-            if(!read({motorTarget})) twinMotorTargetPending_=false;
-            return;
-        }
         if(!readOnlyProbe_ && primaryTwinFresh() && (pairedRefreshPending_ ||
            (report_.loadStateKnown && report_.loaded && (!pairedRefreshAt_ || now_-pairedRefreshAt_>=pairedRefreshIntervalMs)))) {
             pairedRefreshPending_=false;pairedRefreshAt_=now_;send(0xaa,{0x13,1});return;
@@ -2074,7 +2125,17 @@ void PhysicalSession::tick(uint64_t now) {
             (waitingWrite_->second==38 || waitingWrite_->second==pairedAutoMode));
         if(followingAuto && now_-autoLoadPollAt_>=autoLoadPollIntervalMs) {
             autoLoadPollAt_=now_;
-            if(autoLoadCountdownSupported_) read({motor,autoLoadStatus,autoLoadCountdown});
+            const bool twinCountdown=!readOnlyProbe_ && twinCountdownPhaseAt_ && !unloading() && report_.autoLoadArmed &&
+                report_.autoLoadPhase==autoLoadCountdownPhase && primaryTwinFresh();
+            if(autoLoadCountdownSupported_) {
+                if(twinCountdown && bleTrace_) countTrace(bleTrace_->countdownReads);
+                read({motor,autoLoadStatus,autoLoadCountdown});
+            } else if(twinCountdown && twinCountdownProbes_<twinCountdownProbeLimit) {
+                // An idle capability probe can miss an active-only Twin value.
+                ++twinCountdownProbes_;
+                if(bleTrace_) countTrace(bleTrace_->countdownReads);
+                read({autoLoadCountdown});
+            }
             else if(!autoLoadCountdownProbed_) {autoLoadCountdownProbed_=true;read({autoLoadCountdown});}
             else read({motor,autoLoadStatus});
             return;
@@ -2132,7 +2193,7 @@ void PhysicalSession::tick(uint64_t now) {
             }
             send(0x11,payload);return; // Notification selection only; no load/settings replay.
         }
-        if(!busy() && pollSingleMotorTarget()) return;
+        if(pollTwinIdleSetting()) return;
         if(backgroundRead_++%2) {
             switch(infoRead_++%11) {
             case 0:read({pairedDevice});break;

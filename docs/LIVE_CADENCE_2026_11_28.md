@@ -1,5 +1,8 @@
 # Standalone Live weight cadence
 
+v0.4.30 switches Live to measured cable force and retires the motor-target
+polling described here. [Measured Live force](TWIN_AUTO_AND_LIVE_2026_11_29.md#measured-cable-force)
+
 At v0.4.28 the remote can keep the last valid target visible through a short
 Bluetooth gap. That does not recover changes occurring between samples. In the
 owner's recordings, the native display moves from 69 to 55 lb in 1–2 lb

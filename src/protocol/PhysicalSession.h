@@ -74,13 +74,18 @@ private:
         uint64_t idleLastAt=0;
         std::string lastState;
         unsigned returnMarkers=0, returnEndpoints=0;
+        unsigned countdownReads=0, countdownReplies=0;
         std::string returnGate;
+        unsigned forceSamples=0, forceLink=0;
+        uint64_t firstForceAt=0, lastForceAt=0;
+        uint32_t longestForceGapMs=0;
     };
     std::optional<BleTrace> bleTrace_;
     std::string bleTraceState() const;
     void traceFrame(size_t channel,const Frame&);
     void traceSample(TraceSampleKind,size_t channel,const Frame&,std::initializer_list<TraceWindow>);
     void traceReturnBoundary(bool endpoint);
+    void traceLiveForce();
     struct Observed { int64_t value; uint64_t at; };
     std::map<uint16_t,Observed> values_;
     std::optional<Observed> directMotor_;
@@ -107,43 +112,17 @@ private:
     std::array<uint64_t,5> pollAt_{};
     bool pairedReadSupported_=false,autoUnloadReadSupported_=false;
     bool autoLoadCountdownProbed_=false,autoLoadCountdownSupported_=false;
+    std::optional<uint64_t> twinCountdownPhaseAt_;
+    unsigned twinCountdownProbes_=0;
     uint64_t autoLoadPollAt_=0;
     uint64_t pairedRefreshAt_=0;
     bool pairedRefreshPending_=false, pairedDirectRefreshSent_=false;
     enum class SingleAutoFollowup { None, ReadStatus, RefreshStream };
     SingleAutoFollowup singleAutoFollowup_=SingleAutoFollowup::None;
     bool liveWeightProbed_=false;
-    // Bounded diagnostic read of the catalogued motor target. Its pair scope
-    // is unknown, so it never supplies a displayed weight or control input.
-    unsigned twinMotorTargetReads_=0,twinMotorTargetReplies_=0;
-    std::optional<uint64_t> twinMotorTargetReadAt_;
-    bool twinMotorTargetPending_=false;
-    std::optional<int> twinMotorTargetMin_,twinMotorTargetMax_;
-    // All displayed targets belong to one exact standalone loaded context.
-    // A settings/core/topology transition cannot reuse an earlier reading.
-    struct RuntimeTargetContext {
-        int64_t motor,unit,base;
-        bool operator==(const RuntimeTargetContext& other) const {
-            return motor==other.motor && unit==other.unit && base==other.base;
-        }
-    };
-    struct RuntimeTargetObservation {
-        int tenthsLb;
-        uint64_t at;
-        RuntimeTargetContext context;
-        uint64_t phaseRevision;
-    };
-    struct MotorTargetRequest { uint64_t at; RuntimeTargetContext context; uint64_t phaseRevision; };
-    std::optional<RuntimeTargetObservation> runtimeTarget_,singleMotorTarget_;
-    uint64_t liveTargetPhaseRevision_=0;
-    std::optional<MotorTargetRequest> singleMotorTargetPending_;
-    std::optional<uint64_t> singleMotorTargetReadAt_;
-    unsigned singleMotorTargetReads_=0,singleMotorTargetReplies_=0,singleMotorTargetUnanswered_=0;
-    std::optional<int> singleMotorTargetLastValue_;
-    std::optional<RuntimeTargetContext> runtimeTargetContext() const;
-    bool runtimeTargetCurrent(const RuntimeTargetObservation&,const RuntimeTargetContext&,uint64_t maximumAgeMs) const;
-    void clearRuntimeTargets();
-    bool pollSingleMotorTarget();
+    std::optional<Observed> standaloneForce_; // Measured display only, never motion/control evidence.
+    bool standaloneForceContext() const;
+    void observeStandaloneForce(std::optional<int> tenthsLb);
     unsigned runtimeTargetFrames_=0;
     uint16_t runtimeTargetSource_=0;
     size_t runtimeTargetBytes_=0;
@@ -171,9 +150,27 @@ private:
     std::optional<Observed> twinRepPhase_;
     std::optional<TwinWorkoutPhase> twinWorkoutPhase_;
     std::optional<uint64_t> twinIdleSince_;
+    std::optional<uint64_t> twinAutoPresentationEpoch_;
+    bool twinAutoFirstRepPending_=false;
+    bool twinIdleSettingProbed_=false;
+    struct TwinIdleSettingRequest { uint64_t at,epoch; };
+    std::optional<TwinIdleSettingRequest> twinIdleSettingRequest_;
+    std::optional<Observed> twinIdleSetting_;
     // Uninterpreted AA81 suffix for diagnostics only. Retained across unload.
     struct TwinAa81Tail { uint16_t set,rep,word; uint64_t at; };
     std::array<std::optional<TwinAa81Tail>,2> twinAa81Tails_{};
+    struct TwinMeasuredForceContext {
+        int64_t motor,unit,base;
+        uint64_t topology;
+        bool operator==(const TwinMeasuredForceContext& other) const {
+            return motor==other.motor && unit==other.unit && base==other.base && topology==other.topology;
+        }
+    };
+    struct TwinMeasuredForceObservation { int tenthsLb; uint64_t at; TwinMeasuredForceContext context; };
+    std::optional<TwinMeasuredForceObservation> twinMeasuredForce_;
+    std::optional<TwinMeasuredForceContext> twinMeasuredForceContext() const;
+    void observeTwinMeasuredForce(int localTenthsLb,int peerTenthsLb);
+    void clearTwinMeasuredForce();
     void clearTwinDisplayTelemetry();
     unsigned twinB4CounterFrames_=0,twinAa81Seen_=0,twinAa81Decoded_=0;
     size_t twinAa81LastBytes_=0;
@@ -182,6 +179,9 @@ private:
     size_t twinAa80LastBytes_=0;
     int twinAa80LastStatus_=-1;
     bool twinCounterContext() const;
+    bool twinPresentationContext() const;
+    void observeTwinAutoPresentation();
+    bool pollTwinIdleSetting();
     const TimedTwinCounters* twinCountersForDisplay() const;
     std::optional<int> closedSet_;
     uint64_t setEndRevision_=0, setEndedAt_=0;
