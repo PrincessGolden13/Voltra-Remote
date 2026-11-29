@@ -1861,17 +1861,17 @@ TrainingReport PhysicalSession::trainingReport() const {
         const auto context=twinStairsContext();
         const bool motion=context && twinStairsMotion_ && twinStairsMotion_->context==*context &&
             now_>=twinStairsMotion_->at && now_-twinStairsMotion_->at<=motionFreshMs;
-        result.motionAtMs=motion ? twinStairsMotion_->at : 0;
-        result.motionRevision=motion ? twinStairsMotionRevision_ : 0;
-        result.repActive=motion ? std::optional<bool>(twinStairsMotion_->phase!=0) : std::nullopt;
-        result.moving=motion && (std::abs(twinStairsMotion_->velocity)>stationarySpeedMmPerSec ||
-            std::abs(twinStairsMotion_->peerVelocity)>stationarySpeedMmPerSec);
-        result.twinStairsFirstPull=motion && result.moving && twinStairsMotion_->phase==1 &&
-            twinStairsMotion_->count.rep==0;
-        result.positionMm=motion ? std::optional<int>(twinStairsMotion_->position) : std::nullopt;
-        result.telemetryValid=motion;
         result.held=false;
         if(motion) {
+            result.motionAtMs=twinStairsMotion_->at;
+            result.motionRevision=twinStairsMotionRevision_;
+            result.repActive=twinStairsMotion_->phase!=0;
+            result.moving=std::abs(twinStairsMotion_->velocity)>stationarySpeedMmPerSec ||
+                std::abs(twinStairsMotion_->peerVelocity)>stationarySpeedMmPerSec;
+            result.twinStairsFirstPull=result.moving && twinStairsMotion_->phase==1 &&
+                twinStairsMotion_->count.rep==0;
+            result.positionMm=twinStairsMotion_->position;
+            result.telemetryValid=true;
             result.setNumber=twinStairsMotion_->count.set;result.rep=twinStairsMotion_->count.rep;
             result.repsStarted=result.rep>0;
         }
