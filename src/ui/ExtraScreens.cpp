@@ -279,6 +279,8 @@ void UiController::updateExtra() {
     if(page_ == Screen::Live) {
         const auto d=app_.drops();
         const bool twin=r.twin || r.twinDetected;
+        const bool twinPresentation=twin && r.twinKnown && r.currentTwinRole==CurrentTwinRole::Master &&
+            app_.connected() && app_.selectionReady() && app_.twinFresh() && r.twinWorkoutPresentationReady;
         text(title_,twin ? deviceNames(app_.name(),r.twinPeerName) : app_.name());
         text(status_,"");
         const bool known=app_.fresh() && r.telemetryValid;
@@ -315,7 +317,7 @@ void UiController::updateExtra() {
         text(liveValues_[2],known ? std::to_string(app_.dropsCompleted())+"/"+std::to_string(d.drops) : "--");
         const auto control=controlFeedback();
         const auto feedback=app_.dropPending() && control.empty() ? std::string("Setting drop...") : control;
-        text(message_,!app_.fresh() ? "State unavailable" :
+        text(message_,!app_.fresh() && !twinPresentation ? "State unavailable" :
             r.loadStateKnown && r.autoLoadArmed && feedback.empty() ? "Auto Load / tap to cancel" :
             twin ? feedback :
             !liveWeightFresh ? (feedback.empty() ? "Waiting for live load" : feedback) :

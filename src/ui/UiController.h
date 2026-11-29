@@ -77,6 +77,7 @@ private:
     lv_obj_t *autoLoadTarget_=nullptr,*autoLoadDetail_=nullptr,*autoLoadCountdown_=nullptr,*autoLoadCancel_=nullptr;
     bool weightHoldActive_=false,weightUnloadGesture_=false,autoFeedbackVisible_=false;
     void updateAutoLoadFeedback();
+    bool twinFirstRepGuidance(const TrainingReport&) const;
     // Presentation only: confirmed Auto Load completion can precede the first
     // workout packet. Keep Live through that handoff without changing control state.
     DeviceId autoLiveDevice_;

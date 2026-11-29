@@ -1,5 +1,21 @@
 # Validation status and pending tests
 
+## November 29 v0.4.30 Twin Auto Load and Live presentation
+
+The native-replay mocks cover the reported 2003/15 to 2003/14 to A003/14
+sequence, actual rep start, terminal rest or unload, and subsequent sets.
+Eight display-context cases passed. A003 remains an unknown control state.
+Three countdown cases passed, including the idle-probe miss, exact fresh
+readback, repeated phase observations, restarts and a bounded response-free
+path.
+
+Six focused Twin trace cases, 31 existing physical-session mock scenarios
+and the captured B4/trace regression passed. The report can hold the new
+candidate data within its 11 trace rows and the inbox preview limit. The
+tests use offline mocks and captured traces. Physical Twin combined weight,
+countdown values and display timing remain unverified.
+[Report and protocol evidence](TWIN_AUTO_AND_LIVE_2026_11_29.md)
+
 ## November 28 v0.4.29 standalone Live cadence
 
 Matched mock runs compared both versions using the same changing 59–89 lb

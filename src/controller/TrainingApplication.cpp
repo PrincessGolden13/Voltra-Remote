@@ -533,11 +533,11 @@ std::optional<int> TrainingApplication::restSeconds() const {
 }
 TrainingApplication::DisplayCounters TrainingApplication::displayCounters() const {
     const auto r=report();
-    if(!fresh()) return {};
     if(r.separateTwinDisplayCounters) {
-        if(!r.twinDisplayCounters) return {};
+        if((!fresh() && !r.twinWorkoutPresentationReady) || !r.twinDisplayCounters) return {};
         return {r.twinDisplayCounters->set,r.twinDisplayCounters->rep,r.completedSets,r.lastSetReps};
     }
+    if(!fresh()) return {};
     if(!r.telemetryValid) return {};
     if(!dropProgress_.visible) return {r.setNumber,int(r.rep),r.completedSets,r.lastSetReps};
     if(!dropProgress_.valid) return {};

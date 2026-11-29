@@ -55,6 +55,9 @@ struct TrainingReport {
     std::optional<bool> twinRepActive;
     // Time covered by uninterrupted idle AA81 reports. Presentation only.
     std::optional<uint64_t> twinRepIdleMs;
+    // Display lifecycle only; these never supply motor/control readiness.
+    bool twinWorkoutPresentationReady=false,twinAutoFirstRepPending=false;
+    std::optional<int> twinIdleToRestSeconds;
     std::optional<bool> repsStarted;
     std::optional<bool> setActive; // Actual device workout phase, not a local timer.
     std::optional<bool> resting; // Confirmed between-set rest, distinct from a weight-induced statistics close.

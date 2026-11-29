@@ -452,6 +452,41 @@ void UiController::updateLiveNavigation(const TrainingReport& r) {
         autoLiveDevice_=app_.selectedDevice();
         autoLiveArmedSeen_=autoLiveCompletionConsumed_=autoLiveAwaitingSet_=false;
     }
+    if(!app_.selectionReady()) return;
+    const bool twinDisplay=r.twinKnown && r.twin && r.currentTwinRole==CurrentTwinRole::Master &&
+        app_.twinFresh() && r.twinWorkoutPresentationReady;
+    // Use the device's validated idle-to-rest setting when available; retain
+    // the existing conservative presentation timeout when it is unknown.
+    const uint64_t twinIdleDisplayMs=uint64_t(r.twinIdleToRestSeconds.value_or(15))*1000;
+    if(twinFirstRepGuidance(r)) {
+        // Loaded status 15 can precede the native first-rep step. Keep the
+        // instruction visible rather than replacing it with empty Live data.
+        // The protocol supplies this bounded presentation context separately
+        // from load/command permission, including the observed A003 handoff.
+        autoLiveArmedSeen_=false;autoLiveCompletionConsumed_=autoLiveAwaitingSet_=true;
+        if(page_==Screen::Live) navigate(Screen::Main);
+        return;
+    }
+    if(twinDisplay) {
+        const bool ended=r.twinWorkoutPhase==TwinWorkoutPhase::Resting ||
+            r.twinWorkoutPhase==TwinWorkoutPhase::Unloading || r.twinWorkoutPhase==TwinWorkoutPhase::Unloaded;
+        const bool active=r.twinRepActive==true && app_.readbackFresh() &&
+            (!r.twinWorkoutPhase || r.twinWorkoutPhase==TwinWorkoutPhase::InProgress);
+        if(active) {
+            autoLiveAwaitingSet_=false;
+            if(page_==Screen::Main) navigate(Screen::Live);
+        }
+        const bool idle=app_.readbackFresh() && r.twinRepActive==false && !r.moving &&
+            r.twinRepIdleMs.value_or(0)>=twinIdleDisplayMs;
+        if(ended || idle) {
+            autoLiveAwaitingSet_=false;
+            if(page_==Screen::Live) {
+                diagnostic(ended ? "Live ended by reported Twin rest/unload" : "Live ended by reported Twin idle");
+                navigate(Screen::Main);
+            }
+        }
+        return;
+    }
     if(!app_.selectionReady() || !app_.fresh() || !r.loadStateKnown) return;
     const bool single=r.twinKnown && !r.twin && !r.twinDetected;
     const bool twin=r.twinKnown && r.twin && r.currentTwinRole==CurrentTwinRole::Master;
@@ -507,7 +542,6 @@ void UiController::updateLiveNavigation(const TrainingReport& r) {
     // The catalogued VOLTRA idle-to-rest setting tops out at 15 s. Use that
     // interval only to close this screen after continuous reported idle.
     // This neither establishes a set boundary nor affects training controls.
-    constexpr uint64_t twinIdleDisplayMs=15000;
     const bool twinIdlePresentation=twin && !autoLiveAwaitingSet_ && !r.autoLoadArmed &&
         app_.readbackFresh() && r.twinRepActive==false && !r.moving &&
         r.twinRepIdleMs.value_or(0)>=twinIdleDisplayMs;
@@ -1328,6 +1362,13 @@ void UiController::update() {
         }
     }
 }
+bool UiController::twinFirstRepGuidance(const TrainingReport& r) const {
+    if(!app_.connected() || !app_.selectionReady() || !app_.twinFresh() || !r.twinKnown || !r.twin ||
+       r.currentTwinRole!=CurrentTwinRole::Master || !r.twinAutoFirstRepPending) return false;
+    // A previously confirmed Twin Auto completion can return briefly to a
+    // known armed readback before its separately guarded display handoff.
+    return r.twinWorkoutPresentationReady || (app_.fresh() && r.loadStateKnown && (r.loaded || r.autoLoadArmed));
+}
 void UiController::updateAutoLoadFeedback() {
     if(page_!=Screen::Main || !autoLoadArc_) return;
     const auto r=app_.report();
@@ -1340,8 +1381,9 @@ void UiController::updateAutoLoadFeedback() {
         app_.fresh() && !r.loaded && !r.autoLoadArmed && !app_.pending();
     const bool holding=holdingWeight && r.autoLoadSupported;
     const bool armed=app_.fresh() && r.autoLoadArmed;
-    const bool starting=app_.autoLoadRequested() && !r.loaded && !armed;
-    const bool guided=(starting || armed) && app_.selectionReady() && !debugDialog_ && !debugPending_;
+    const bool firstRep=twinFirstRepGuidance(r);
+    const bool starting=app_.autoLoadRequested() && !r.loaded && !armed && !firstRep;
+    const bool guided=(starting || armed || firstRep) && app_.selectionReady() && !debugDialog_ && !debugPending_;
     const bool visible=guided || (holding && !debugDialog_ && !debugPending_);
     const bool wasGuided=!lv_obj_has_flag(autoLoadCancel_,LV_OBJ_FLAG_HIDDEN);
     const auto show=[](lv_obj_t* item,bool shown) {
@@ -1423,7 +1465,10 @@ void UiController::updateAutoLoadFeedback() {
         std::string prompt=starting ? "Starting..." : "Waiting for\nVOLTRA";
         std::string detail=starting && !direct ? "Get ready to pull." : "";
         std::string countdown;
-        if(armed && (r.autoLoadPhase==autoLoadPullPhase || r.autoLoadPhase==autoLoadStabilizePhase)) {
+        if(firstRep) {
+            prompt="Begin your\nfirst rep";
+            detail="Move through your\nfull range of motion.";
+        } else if(armed && (r.autoLoadPhase==autoLoadPullPhase || r.autoLoadPhase==autoLoadStabilizePhase)) {
             prompt=direct ? "Safety Check" : "Pull & Stabilize";
             detail=!direct && r.autoLoadPhase==autoLoadPullPhase ? "Pull the cable to\nyour start position.\nStay steady." :
                 "Hold the cable still.";
@@ -1439,7 +1484,7 @@ void UiController::updateAutoLoadFeedback() {
         value(autoLoadPrompt_,prompt);
         value(autoLoadDetail_,detail);
         value(autoLoadCountdown_,countdown);
-        lv_obj_set_y(autoLoadDetail_,height_*(armed && r.autoLoadPhase==autoLoadProgressivePhase ? 54 : 50)/100);
+        lv_obj_set_y(autoLoadDetail_,height_*((firstRep || (armed && r.autoLoadPhase==autoLoadProgressivePhase)) ? 54 : 50)/100);
     }
     color(message_,soft);
 }

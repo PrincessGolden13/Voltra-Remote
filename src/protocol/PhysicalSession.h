@@ -60,6 +60,26 @@ private:
         std::array<TraceWindow,4> windows{};
         std::array<uint8_t,20> bytes{};
     };
+    struct TwinForceFrame {
+        uint64_t at, topologyAt;
+        uint16_t motor, sequence, set, rep, localForce, peerForce, word43, word66;
+        uint8_t phase;
+        bool sameRepPhase(const TwinForceFrame& other) const {
+            return topologyAt==other.topologyAt && motor==other.motor && set==other.set &&
+                rep==other.rep && phase==other.phase;
+        }
+    };
+    struct TwinForceReading {
+        TwinForceFrame frame;
+        unsigned link;
+        uint16_t value, replyDelayMs;
+    };
+    struct TwinForceRequest {
+        TwinForceFrame frame;
+        uint64_t at;
+        size_t index;
+        bool continuous=true;
+    };
     struct BleTrace {
         uint64_t startedAt=0;
         unsigned links=0, workoutLink=0;
@@ -74,13 +94,26 @@ private:
         uint64_t idleLastAt=0;
         std::string lastState;
         unsigned returnMarkers=0, returnEndpoints=0;
+        unsigned countdownReads=0, countdownReplies=0;
         std::string returnGate;
+        std::optional<TwinForceFrame> twinForceFrame;
+        std::optional<TwinForceRequest> twinForceRequest;
+        std::optional<uint64_t> twinForceReadAt;
+        struct TwinForcePhase {
+            std::array<std::optional<TwinForceReading>,2> readings;
+            size_t attempts=0;
+        };
+        std::array<TwinForcePhase,2> twinForcePhases{};
     };
     std::optional<BleTrace> bleTrace_;
     std::string bleTraceState() const;
     void traceFrame(size_t channel,const Frame&);
     void traceSample(TraceSampleKind,size_t channel,const Frame&,std::initializer_list<TraceWindow>);
     void traceReturnBoundary(bool endpoint);
+    std::optional<uint16_t> twinForceTraceMotor() const;
+    void clearTwinForceTraceFrame();
+    bool pollTwinForceTrace();
+    void traceTwinForceReply(uint16_t);
     struct Observed { int64_t value; uint64_t at; };
     std::map<uint16_t,Observed> values_;
     std::optional<Observed> directMotor_;
@@ -107,6 +140,8 @@ private:
     std::array<uint64_t,5> pollAt_{};
     bool pairedReadSupported_=false,autoUnloadReadSupported_=false;
     bool autoLoadCountdownProbed_=false,autoLoadCountdownSupported_=false;
+    std::optional<uint64_t> twinCountdownPhaseAt_;
+    unsigned twinCountdownProbes_=0;
     uint64_t autoLoadPollAt_=0;
     uint64_t pairedRefreshAt_=0;
     bool pairedRefreshPending_=false, pairedDirectRefreshSent_=false;
@@ -171,6 +206,12 @@ private:
     std::optional<Observed> twinRepPhase_;
     std::optional<TwinWorkoutPhase> twinWorkoutPhase_;
     std::optional<uint64_t> twinIdleSince_;
+    std::optional<uint64_t> twinAutoPresentationEpoch_;
+    bool twinAutoFirstRepPending_=false;
+    bool twinIdleSettingProbed_=false;
+    struct TwinIdleSettingRequest { uint64_t at,epoch; };
+    std::optional<TwinIdleSettingRequest> twinIdleSettingRequest_;
+    std::optional<Observed> twinIdleSetting_;
     // Uninterpreted AA81 suffix for diagnostics only. Retained across unload.
     struct TwinAa81Tail { uint16_t set,rep,word; uint64_t at; };
     std::array<std::optional<TwinAa81Tail>,2> twinAa81Tails_{};
@@ -182,6 +223,9 @@ private:
     size_t twinAa80LastBytes_=0;
     int twinAa80LastStatus_=-1;
     bool twinCounterContext() const;
+    bool twinPresentationContext() const;
+    void observeTwinAutoPresentation();
+    bool pollTwinIdleSetting();
     const TimedTwinCounters* twinCountersForDisplay() const;
     std::optional<int> closedSet_;
     uint64_t setEndRevision_=0, setEndedAt_=0;
