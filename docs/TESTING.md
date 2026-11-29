@@ -2,22 +2,26 @@
 
 ## November 29 v0.4.30 measured Live force, Twin Auto Load and set transitions
 
-The measured readout passed 147 LVGL cases and 1,698 assertions at 360,
-466 and 480 px. It displays steady and zero force, rounds in the selected
-units, preserves a valid standalone target, and labels a measured fallback
-even alongside an active drop target. Stale or out-of-scope observations
-clear the number. The 222 previous guidance and Direct Load cases also
-passed on the same source.
+Fourteen protocol cadence cases passed and processed 3,360 timed
+observations. Both standalone and Twin accepted every AA81 or B4 force
+sample at 10, 20 and 50 Hz in the mock. Changing the B4 target trailer or
+injecting an unsolicited motor-target reply had no effect on measured force.
+The command log contained one 50 Hz setup and the default mask per link.
+It contained zero target or force-sum polls and zero resistance writes in
+the cadence cases. Opt-in trace counted 400 samples over 7,980 ms with a
+20 ms maximum gap in each 50 Hz trace test.
 
-Nine standalone protocol cases passed, including independent B4 target
-and force fields, AA81, range and sentinel checks, expiry, and selection,
-read-only and Auto Load transitions. The 20 existing standalone target
-and continuity cases passed.
+Across 360, 466 and 480 px, the partial-render test drew all 12 changed
+forces arriving 20 ms apart in both standalone and Twin. The previous
+full-screen renderer drew six in the matched run. All 90 partial-render
+pixel comparisons match the full-render reference, including stale and
+recovered samples. The largest dirty area was 23.6% of the screen. Repeat
+rounded values caused zero flushes. Leaving Live restored the original
+render mode and timer.
 
-Nine Twin force cases passed, including captured B4, the recorded AA81
-force windows from `aef2014a`, stationary and unequal channels, malformed
-reports and missing values, the post-Auto display context, and stale or
-changed scope. The core and packet inspector built.
+The 31 physical-session mock regressions, offline core build and packet
+inspector passed. The B4 capture inspector reports the independent force
+12 and target 60 in tenths of a pound.
 
 The protocol mocks cover the reported 2003/15 to 2003/14 to A003/14
 sequence, actual rep start, terminal rest or unload, and subsequent sets.
@@ -26,15 +30,14 @@ Three countdown cases passed, including the idle-probe miss, exact fresh
 readback, repeated phase observations, restarts and a bounded response-free
 path.
 
-At 360, 466 and 480 px, 60 focused LVGL cases passed 2,337 assertions and
-222 previous guidance and Direct Load cases passed 2,778 assertions.
+At 360, 466 and 480 px, 435 LVGL cases passed 7,590 assertions. These
+include 153 force-only cases, 60 Twin lifecycle cases and 222 guidance and
+Direct Load cases. Eighteen controlled-clock cases verified label changes
+and software flush callbacks at 10 and 20 ms input intervals.
 
-Six focused Twin trace cases, 31 existing physical-session mock scenarios
-and the captured B4/trace regression passed. The report can hold the new
-candidate data within its 11 trace rows and the inbox preview limit. The
-tests use offline mocks and captured traces. Physical measured Live readout
-on this pair, countdown values and display timing remain unverified. The
-native combined target remains an open protocol check.
+The tests use offline mocks and captured traces. The actual measured Live
+cadence, countdown values and set transitions on the physical pair remain
+unverified.
 [Report and protocol evidence](TWIN_AUTO_AND_LIVE_2026_11_29.md)
 
 ## November 28 v0.4.29 standalone Live cadence

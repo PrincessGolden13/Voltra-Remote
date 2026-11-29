@@ -16,8 +16,6 @@ struct TrainingSettings {
     Modifier magic, eccentric;
 };
 struct TwinDisplayCounters { int set, rep; };
-// Presentation only: bridge a brief gap in an unchanged loaded session.
-inline constexpr uint64_t liveTargetDisplayMs=1500;
 // A force reading represents one physical sample, including while stationary.
 inline constexpr uint64_t liveForceFreshMs=500;
 inline constexpr int maximumCableForceTenthsLb=10000;
@@ -46,10 +44,6 @@ struct TrainingReport {
     // from the selected base and from AA81 sensor force. Twin scope is unknown.
     std::optional<int> liveWeightLbs;
     uint64_t liveWeightAtMs=0;
-    // Standalone device target from B4 or an isolated motor-target read.
-    // The combined Twin target remains unknown.
-    std::optional<int> liveTargetTenthsLb;
-    uint64_t liveTargetAtMs=0;
     // Measured cable force in tenths of a pound. A Twin value sums two valid
     // channels from the same frame. This is display evidence only.
     std::optional<int> liveForceTenthsLb;

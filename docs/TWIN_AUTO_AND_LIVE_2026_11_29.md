@@ -22,18 +22,19 @@ the owner's reports carry both measurements at payload offsets 11 and 46.
 For example, report `aef2014a` shows 9.7 and 10.1 lb together on the pull.
 [Paired force evidence](https://github.com/albertzhang86/voltra-remote/blob/c4f2884798941babd83788cf79609620e767bc85/README.md#L184-L210)
 
-The remote now labels a fresh measured reading **Force**. It sums a valid
-pair from one B4 or exact extended AA81 packet and can display fresh force
-during a stationary hold in Live. Standalone Live keeps its existing target
-while valid, then can show a fresh B4 or AA81 measurement. Values display in
-whole pounds or half kilograms. Connection, load and pairing transitions
-invalidate the measurement. The fitness subscription and rate are unchanged.
+Live labels the measured reading **Force**. It shows fresh standalone AA81
+or B4 force and sums a valid pair from one extended AA81 or Twin B4 packet.
+Readings remain available during stationary holds with fresh samples. Values
+display in whole pounds or half kilograms. Connection, load and pairing
+transitions invalidate old measurements. The firmware no longer schedules
+20859 or 21429 reads. B4 target words remain available to the packet inspector.
 
-With BLE trace enabled, the remote can collect the catalogued read-only
-21429 total-force field and nearby AA81 values for comparison. The catalog
-leaves its units and target semantics unspecified. The extra read is
-bounded and scoped to an active workout on the verified Twin controller.
-The result has no effect on display values or controls.
+The remote uses the default fitness subscription and requests the catalogued
+maximum of 50 Hz in parameter 20866. The VOLTRA controls its actual published
+cadence. Live renders the latest sample and uses partial display transfers
+when the rounded number changes. With BLE trace enabled, the report includes
+the received sample count, span and longest gap for the measured stream.
+[Notification rate catalog](https://github.com/dylanmaniatakes/Beyond-Power-Voltra-Android/blob/da514d2db1a16ebb4ded3156bc8fd200bed1e6eb/app/src/main/assets/voltra/paramInfo.csv#L861-L862)
 
 ## Countdown and first-rep prompt
 
@@ -61,8 +62,5 @@ controller and pairing. `0xA003` remains unknown to control logic. The
 presentation follows the device's rest and unload events, and can use a
 reported idle-to-rest duration when available.
 
-Physical confirmation is pending for received countdown digits, first-rep
-and set-end timing, and the measured readout on this pair. The native
-combined target remains unverified. When the display
-is filmed from the start of the BLE trace, readings can be aligned to the
-report's relative sample times.
+Physical confirmation is pending for the measured readout and published
+cadence, received countdown digits, first-rep prompt and set-end timing.

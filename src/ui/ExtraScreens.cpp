@@ -286,22 +286,16 @@ void UiController::updateExtra() {
         text(title_,twin ? deviceNames(app_.name(),r.twinPeerName) : app_.name());
         const bool known=app_.fresh() && r.telemetryValid;
         const auto now=hardware_.nowMs();
-        const bool liveWeightFresh=app_.fresh() && app_.readbackFresh() && r.loadStateKnown &&
-            r.loaded && !r.autoLoadArmed && !r.twin && !r.twinDetected && r.twinKnown &&
-            r.liveTargetTenthsLb && *r.liveTargetTenthsLb>=0 && *r.liveTargetTenthsLb<=10000 &&
-            now>=r.liveTargetAtMs && now-r.liveTargetAtMs<=liveTargetDisplayMs;
         const bool forceContext=app_.connected() && app_.selectionReady() && app_.readbackFresh() &&
             (twin ? twinPresentation : app_.fresh() && r.twinKnown && r.loadStateKnown && r.loaded && !r.autoLoadArmed);
-        const bool measuredForce=!liveWeightFresh && forceContext && r.liveForceTenthsLb &&
+        const bool measuredForce=forceContext && r.liveForceTenthsLb &&
             *r.liveForceTenthsLb>=0 && *r.liveForceTenthsLb<=maximumCableForceTenthsLb &&
             now>=r.liveForceAtMs && now-r.liveForceAtMs<=liveForceFreshMs;
-        const bool liveReadoutFresh=liveWeightFresh || measuredForce;
-        // A valid standalone target keeps its existing continuity policy.
-        // Otherwise show the actual measured sample, explicitly labeled FORCE;
-        // no base, curve, movement or locally interpolated value is substituted.
-        const int readoutTenths=liveWeightFresh ? *r.liveTargetTenthsLb : measuredForce ? *r.liveForceTenthsLb : 0;
+        // Live shows measured stream force only. Target registers, selected
+        // base and curve calculations never replace a missing force sample.
+        const int readoutTenths=measuredForce ? *r.liveForceTenthsLb : 0;
         const int readoutTicks=int(std::lround(convertedWeightTicks(readoutTenths,WeightUnit::Pounds,r.unit)/10.0));
-        largeValue(liveReadoutFresh ? weightText(readoutTicks,r.unit) : "--");
+        largeValue(measuredForce ? weightText(readoutTicks,r.unit) : "--");
         const auto selectedWeight=app_.weightPreview();
         text(start_,!app_.readbackFresh() ? "" : selectedWeight ?
             "SET "+weightText(*selectedWeight,r.unit)+" "+unitName(r.unit) :
@@ -312,15 +306,15 @@ void UiController::updateExtra() {
         const bool atFloor=known && r.minWeight>0 && r.settings.weight<=r.minWeight &&
             (d.mode==DropMode::Stairs ? d.step<0 : d.percent>0);
         text(nextWeight_,d.enabled ? atFloor ? "MIN "+weightText(r.minWeight,r.unit)+" "+unitName(r.unit) :
-            "NEXT "+(known ? weightText(next,r.unit) : "--") : std::string(measuredForce ? "FORCE " : "LIVE ")+unitName(r.unit));
+            "NEXT "+(known ? weightText(next,r.unit) : "--") : std::string("FORCE ")+unitName(r.unit));
         const bool dropCue=known && now<dropCueUntil_ && app_.confirmedDropWeight();
         if(dropCue) text(nextWeight_,"TARGET "+weightText(*app_.confirmedDropWeight(),r.unit)+" "+unitName(r.unit));
         // NEXT or a still-visible TARGET cue may occupy the weight caption
         // even after the recipe is disabled. Keep FORCE identifiable there too.
-        text(status_,measuredForce && (d.enabled || dropCue) ? std::string("FORCE ")+unitName(r.unit) : "");
+        text(status_,d.enabled || dropCue ? std::string("FORCE ")+unitName(r.unit) : "");
         // A confirmed target cue belongs to TARGET, not the actual load number:
         // the target acknowledgement does not prove cable resistance changed.
-        style::set_text_color(weight_,lv_color_hex(liveReadoutFresh ? white : dim),0);
+        style::set_text_color(weight_,lv_color_hex(measuredForce ? white : dim),0);
         style::set_text_color(nextWeight_,lv_color_hex(dropCue ? accent() : 0xf5f8ff),0);
         const auto counters=app_.displayCounters();
         text(liveValues_[0],counters.set ? std::to_string(*counters.set) : "--");
@@ -331,7 +325,7 @@ void UiController::updateExtra() {
         text(message_,!app_.fresh() && !twinPresentation ? "State unavailable" :
             r.loadStateKnown && r.autoLoadArmed && feedback.empty() ? "Auto Load / tap to cancel" :
             twin ? feedback :
-            !liveReadoutFresh ? (feedback.empty() ? "Waiting for live load" : feedback) :
+            !measuredForce ? (feedback.empty() ? "Waiting for force" : feedback) :
             !known && !autoLiveAwaitingSet_ && feedback.empty() ? "Rep data unavailable" : feedback);
         const auto remaining=app_.restPauseRemainingPermille();
         if(remaining) {

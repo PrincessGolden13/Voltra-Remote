@@ -60,26 +60,6 @@ private:
         std::array<TraceWindow,4> windows{};
         std::array<uint8_t,20> bytes{};
     };
-    struct TwinForceFrame {
-        uint64_t at, topologyAt;
-        uint16_t motor, sequence, set, rep, localForce, peerForce, word43, word66;
-        uint8_t phase;
-        bool sameRepPhase(const TwinForceFrame& other) const {
-            return topologyAt==other.topologyAt && motor==other.motor && set==other.set &&
-                rep==other.rep && phase==other.phase;
-        }
-    };
-    struct TwinForceReading {
-        TwinForceFrame frame;
-        unsigned link;
-        uint16_t value, replyDelayMs;
-    };
-    struct TwinForceRequest {
-        TwinForceFrame frame;
-        uint64_t at;
-        size_t index;
-        bool continuous=true;
-    };
     struct BleTrace {
         uint64_t startedAt=0;
         unsigned links=0, workoutLink=0;
@@ -96,24 +76,16 @@ private:
         unsigned returnMarkers=0, returnEndpoints=0;
         unsigned countdownReads=0, countdownReplies=0;
         std::string returnGate;
-        std::optional<TwinForceFrame> twinForceFrame;
-        std::optional<TwinForceRequest> twinForceRequest;
-        std::optional<uint64_t> twinForceReadAt;
-        struct TwinForcePhase {
-            std::array<std::optional<TwinForceReading>,2> readings;
-            size_t attempts=0;
-        };
-        std::array<TwinForcePhase,2> twinForcePhases{};
+        unsigned forceSamples=0, forceLink=0;
+        uint64_t firstForceAt=0, lastForceAt=0;
+        uint32_t longestForceGapMs=0;
     };
     std::optional<BleTrace> bleTrace_;
     std::string bleTraceState() const;
     void traceFrame(size_t channel,const Frame&);
     void traceSample(TraceSampleKind,size_t channel,const Frame&,std::initializer_list<TraceWindow>);
     void traceReturnBoundary(bool endpoint);
-    std::optional<uint16_t> twinForceTraceMotor() const;
-    void clearTwinForceTraceFrame();
-    bool pollTwinForceTrace();
-    void traceTwinForceReply(uint16_t);
+    void traceLiveForce();
     struct Observed { int64_t value; uint64_t at; };
     std::map<uint16_t,Observed> values_;
     std::optional<Observed> directMotor_;
@@ -148,39 +120,9 @@ private:
     enum class SingleAutoFollowup { None, ReadStatus, RefreshStream };
     SingleAutoFollowup singleAutoFollowup_=SingleAutoFollowup::None;
     bool liveWeightProbed_=false;
-    // Bounded diagnostic read of the catalogued motor target. Its pair scope
-    // is unknown, so it never supplies a displayed weight or control input.
-    unsigned twinMotorTargetReads_=0,twinMotorTargetReplies_=0;
-    std::optional<uint64_t> twinMotorTargetReadAt_;
-    bool twinMotorTargetPending_=false;
-    std::optional<int> twinMotorTargetMin_,twinMotorTargetMax_;
-    // All displayed targets belong to one exact standalone loaded context.
-    // A settings/core/topology transition cannot reuse an earlier reading.
-    struct RuntimeTargetContext {
-        int64_t motor,unit,base;
-        bool operator==(const RuntimeTargetContext& other) const {
-            return motor==other.motor && unit==other.unit && base==other.base;
-        }
-    };
-    struct RuntimeTargetObservation {
-        int tenthsLb;
-        uint64_t at;
-        RuntimeTargetContext context;
-        uint64_t phaseRevision;
-    };
-    struct MotorTargetRequest { uint64_t at; RuntimeTargetContext context; uint64_t phaseRevision; };
-    std::optional<RuntimeTargetObservation> runtimeTarget_,singleMotorTarget_;
     std::optional<Observed> standaloneForce_; // Measured display only, never motion/control evidence.
-    uint64_t liveTargetPhaseRevision_=0;
-    std::optional<MotorTargetRequest> singleMotorTargetPending_;
-    std::optional<uint64_t> singleMotorTargetReadAt_;
-    unsigned singleMotorTargetReads_=0,singleMotorTargetReplies_=0,singleMotorTargetUnanswered_=0;
-    std::optional<int> singleMotorTargetLastValue_;
-    std::optional<RuntimeTargetContext> runtimeTargetContext() const;
-    bool runtimeTargetCurrent(const RuntimeTargetObservation&,const RuntimeTargetContext&,uint64_t maximumAgeMs) const;
-    void clearStandaloneLiveReadings();
+    bool standaloneForceContext() const;
     void observeStandaloneForce(std::optional<int> tenthsLb);
-    bool pollSingleMotorTarget();
     unsigned runtimeTargetFrames_=0;
     uint16_t runtimeTargetSource_=0;
     size_t runtimeTargetBytes_=0;

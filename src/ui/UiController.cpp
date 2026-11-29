@@ -9,6 +9,7 @@ namespace voltra {
 namespace {
 constexpr uint32_t bg = 0x04080b, bright = 0xf5f8ff, muted = 0x59677d;
 constexpr uint32_t soft = 0x96a7bd, amber = 0xffc374;
+constexpr uint32_t liveRefreshPeriodMs=20;
 constexpr int autoLoadPullPhase=11, autoLoadStabilizePhase=12, autoLoadProgressivePhase=13;
 
 void color(lv_obj_t* obj, uint32_t c) { style::set_text_color(obj, lv_color_hex(c), 0); }
@@ -237,6 +238,8 @@ UiController::UiController(HardwarePlatform& h, TrainingApplication& app, Remote
     lv_display_set_buffers(display_, drawBuffer_.data(), nullptr, uint32_t(drawBuffer_.size()*4), LV_DISPLAY_RENDER_MODE_FULL);
     lv_display_set_flush_cb(display_, [](lv_display_t* display, const lv_area_t* area, uint8_t* data) {
         auto* s = static_cast<UiController*>(lv_display_get_user_data(display));
+        // LVGL's XRGB8888 auto stride has no row padding with our alignment,
+        // so the same flush accepts full frames and packed Live rectangles.
         s->hardware_.display().flush(area->x1, area->y1, lv_area_get_width(area), lv_area_get_height(area), reinterpret_cast<uint32_t*>(data));
         lv_display_flush_ready(display);
     });
@@ -807,6 +810,12 @@ void UiController::build() {
     if (!debugDialog_) {
         if (touchDown_) lv_indev_wait_release(touch_);
         hardware_.touch().discardPending();
+    }
+    const bool live=next_==Screen::Live;
+    if(live!=(page_==Screen::Live)) {
+        lv_display_set_render_mode(display_,live ? LV_DISPLAY_RENDER_MODE_PARTIAL : LV_DISPLAY_RENDER_MODE_FULL);
+        lv_timer_set_period(lv_display_get_refr_timer(display_),
+                            live ? std::min<uint32_t>(LV_DEF_REFR_PERIOD,liveRefreshPeriodMs) : LV_DEF_REFR_PERIOD);
     }
     if (face_) lv_obj_delete(face_);
     bindings_.clear(); deviceRows_.clear();
@@ -1499,6 +1508,12 @@ void UiController::largeValue(const std::string& text) {
     lv_obj_set_style_transform_pivot_y(weight_,lv_obj_get_height(weight_)/2,0);
     lv_obj_set_style_transform_scale(weight_,scale,0);
     style::align(weight_,LV_ALIGN_TOP_MID,0,width_*(page_ == Screen::Main ? 2 : 8)/100);
+    if(page_==Screen::Live && !rebuild_ && !debugDialog_) {
+        // Give the scaled glyphs the same clip as a full frame. The weight
+        // container remains a bounded dirty rectangle when the number shrinks.
+        lv_obj_invalidate(center_);
+        if(text!="--") lv_timer_ready(lv_display_get_refr_timer(display_));
+    }
 }
 UiController::UnitSelections& UiController::unitSelection() {
     const auto r=app_.report();

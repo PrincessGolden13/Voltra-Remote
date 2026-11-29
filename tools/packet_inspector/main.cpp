@@ -28,8 +28,9 @@ int main(int argc, char** argv) {
     if(frame->command==0xb4) {
         const auto sample=voltra::decodeRuntimeTarget(*frame);
         if(!sample) {std::cerr << "Unsupported independent B4 shape/source\n";return 1;}
-        std::cout << "Independent target_tenths_lb=" <<
-            (sample->targetTenthsLb ? std::to_string(*sample->targetTenthsLb) : "unavailable") <<
-            "\nThis is a device target, not measured cable force or a verified LCD match.\n";
+        std::cout << "Independent force_tenths_lb=" <<
+            (sample->forceTenthsLb ? std::to_string(*sample->forceTenthsLb) : "unavailable") <<
+            " target_tenths_lb=" <<
+            (sample->targetTenthsLb ? std::to_string(*sample->targetTenthsLb) : "unavailable") << '\n';
     }
 }
