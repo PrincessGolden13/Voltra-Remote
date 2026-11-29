@@ -1,5 +1,20 @@
 # Foundation baseline
 
+## November 29 v0.4.31 Live rest and dropsets
+
+- Live uses a short unit label and clears at confirmed standalone cable home
+  or reported Twin rest. Earlier Twin cable park remains unverified.
+- Stairs waits for a settled return within the same rep. A verified normally
+  loaded Twin can reduce its combined weight once after both cables settle.
+  Post-Auto Twin Stairs remains gated. Rest-Pause uses the same received
+  motion samples for hold progress and the drop trigger.
+- Debug reports expose the final connection result and last drop outcome near
+  the top. The intermittently hidden Twin controller remains open.
+  [Report and protocol evidence](DROPS_AND_LIVE_REST_2026_11_29.md)
+- Release 462725650 is latest. The public OTA manifest and image match the
+  reviewed tag. Physical dropset timing and resistance remain unverified.
+  [Validation](TESTING.md) · [Release](https://github.com/PrincessGolden13/Voltra-Remote/releases/tag/v0.4.31)
+
 ## November 29 v0.4.30 Live measured force and Twin Auto Load
 
 - Live uses measured cable force in standalone and Twin. Twin adds two valid

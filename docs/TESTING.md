@@ -9,8 +9,8 @@ checks direct readback. The 60-scenario endpoint matrix also covers motion
 reversal, stale context, rest, invalid sensors and repeated notifications.
 The 20 paired mock scenarios use the captured adjacent counts, both
 same-batch marker orders, a slow return, both cable positions and velocities,
-stationary settlement, two consecutive readbacks, minimum movement and
-scope guards, reconnect and exact combined KG increments. They record zero
+stationary settlement, two consecutive readbacks, motion and scope guards,
+reloading and exact combined KG increments. They record zero
 motor and accessory writes in automatic drops.
 
 Rest-Pause checks cover a hold measured from samples, a gap arriving
@@ -19,11 +19,32 @@ feedback. Twenty-eight app scenarios pass, including Twin readback-gated
 continuation across a new statistics segment. The Live label and Twin
 Stairs editor checks use actual LVGL
 at 360, 466 and 480 px. The Twin rest event clears the measured reading
-and returns to Adjust in the same UI tick.
+and returns to Adjust in the same UI tick. Four integrated standalone cases
+exercise the actual app and protocol together. The previous version fails
+the corresponding Stairs settling and Rest-Pause countdown cases. The
+existing 31 protocol, nine Twin lifecycle and three countdown cases pass
+with the B4 motion fallback preserved.
+
+Nine report serialization fixtures are byte-identical through the previous
+API. Eighteen report fixtures pass the inbox handler, and three connection
+failure scenarios preserve the result through cleanup and a later probe.
 
 Tests are offline. Resistance changes on the owner's VOLTRAs, Twin cable
 park before AA80 rest, and the existing-pair phone recovery sequence remain
 unverified. [Protocol and report evidence](DROPS_AND_LIVE_REST_2026_11_29.md)
+
+[PR CI46319044453](https://github.com/PrincessGolden13/Voltra-Remote/actions/runs/46319044453)
+at ec2578e6 and [tag CI46319418000](https://github.com/PrincessGolden13/Voltra-Remote/actions/runs/46319418000)
+at 425a41e9 passed. Artifact IDs 15332628211 and 15332578771. Normal and
+Simulator are byte-identical across both builds. Normal has 2,113,104 bytes,
+SHA-256 `b012169157a89cf74954898b387be893f505cdc826afa9699005b13be870613c`.
+Descriptors, manifest, USB layout, backend isolation, NVS and rollback hooks,
+notes and all four release assets passed independent checks.
+
+Release 462725650 became latest at 2026-11-29 22:49:02 UTC. The public
+manifest and pinned image match the tagged bytes. Receipts are in ignored
+`build/review-v0431`, `build/review-v0431-tag` and
+`build/published-v0431/verification.json`.
 
 ## November 29 v0.4.30 measured Live force, Twin Auto Load and set transitions
 
