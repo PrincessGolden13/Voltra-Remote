@@ -1,6 +1,23 @@
 # Validation status and pending tests
 
-## November 29 v0.4.30 Twin Auto Load and Live presentation
+## November 29 v0.4.30 measured Live force, Twin Auto Load and set transitions
+
+The measured readout passed 147 LVGL cases and 1,698 assertions at 360,
+466 and 480 px. It displays steady and zero force, rounds in the selected
+units, preserves a valid standalone target, and labels a measured fallback
+even alongside an active drop target. Stale or out-of-scope observations
+clear the number. The 222 previous guidance and Direct Load cases also
+passed on the same source.
+
+Nine standalone protocol cases passed, including independent B4 target
+and force fields, AA81, range and sentinel checks, expiry, and selection,
+read-only and Auto Load transitions. The 20 existing standalone target
+and continuity cases passed.
+
+Nine Twin force cases passed, including captured B4, the recorded AA81
+force windows from `aef2014a`, stationary and unequal channels, malformed
+reports and missing values, the post-Auto display context, and stale or
+changed scope. The core and packet inspector built.
 
 The protocol mocks cover the reported 2003/15 to 2003/14 to A003/14
 sequence, actual rep start, terminal rest or unload, and subsequent sets.
@@ -15,8 +32,9 @@ At 360, 466 and 480 px, 60 focused LVGL cases passed 2,337 assertions and
 Six focused Twin trace cases, 31 existing physical-session mock scenarios
 and the captured B4/trace regression passed. The report can hold the new
 candidate data within its 11 trace rows and the inbox preview limit. The
-tests use offline mocks and captured traces. Physical Twin combined weight,
-countdown values and display timing remain unverified.
+tests use offline mocks and captured traces. Physical measured Live readout
+on this pair, countdown values and display timing remain unverified. The
+native combined target remains an open protocol check.
 [Report and protocol evidence](TWIN_AUTO_AND_LIVE_2026_11_29.md)
 
 ## November 28 v0.4.29 standalone Live cadence

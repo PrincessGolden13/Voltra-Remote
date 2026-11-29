@@ -1,7 +1,9 @@
 > November 29 v0.4.30. Twin Auto Load follows the reported countdown and
 > shows a first-rep prompt until the machine reports a rep. Fresh Twin
 > workout notifications can return Live to Adjust through the observed
-> Auto Load motor transition. [Report and protocol evidence](TWIN_AUTO_AND_LIVE_2026_11_29.md)
+> Auto Load motor transition. The Live readout labels measured **Force** when
+> it shows a same-packet Twin total or a standalone fallback. The standalone
+> device target retains priority while valid. [Report and protocol evidence](TWIN_AUTO_AND_LIVE_2026_11_29.md)
 >
 > November 28 v0.4.29. During standalone Live, an available streamed target
 > still takes priority. If the fallback read is confirmed for this connection,

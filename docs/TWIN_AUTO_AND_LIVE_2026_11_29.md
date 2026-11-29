@@ -12,6 +12,23 @@ local motor target in tenths of a pound. The reviewed extended AA81 layout
 places the final word in the follower block. None of these observations
 establishes the primary LCD's combined value. [Parameter catalog](https://github.com/dylanmaniatakes/Beyond-Power-Voltra-Android/blob/da514d2db1a16ebb4ded3156bc8fd200bed1e6eb/app/src/main/assets/voltra/paramInfo.csv#L869)
 
+## Measured cable force
+
+Albert's remote verifies the paired B4 format and reports the two measured
+forces summed from a single frame. Its physical test captured 7.5 and 8.5 lb
+and displayed 16.0 lb. The same implementation cross-checks paired AA81
+positions and measured force against Cortex. The 68-byte AA81 packets in
+the owner's reports carry both measurements at payload offsets 11 and 46.
+For example, report `aef2014a` shows 9.7 and 10.1 lb together on the pull.
+[Paired force evidence](https://github.com/albertzhang86/voltra-remote/blob/c4f2884798941babd83788cf79609620e767bc85/README.md#L184-L210)
+
+The remote now labels a fresh measured reading **Force**. It sums a valid
+pair from one B4 or exact extended AA81 packet and can display fresh force
+during a stationary hold in Live. Standalone Live keeps its existing target
+while valid, then can show a fresh B4 or AA81 measurement. Values display in
+whole pounds or half kilograms. Connection, load and pairing transitions
+invalidate the measurement. The fitness subscription and rate are unchanged.
+
 With BLE trace enabled, the remote can collect the catalogued read-only
 21429 total-force field and nearby AA81 values for comparison. The catalog
 leaves its units and target semantics unspecified. The extra read is
@@ -45,6 +62,7 @@ presentation follows the device's rest and unload events, and can use a
 reported idle-to-rest duration when available.
 
 Physical confirmation is pending for received countdown digits, first-rep
-and set-end timing, and the actual combined Live weight. When the display
+and set-end timing, and the measured readout on this pair. The native
+combined target remains unverified. When the display
 is filmed from the start of the BLE trace, readings can be aligned to the
 report's relative sample times.

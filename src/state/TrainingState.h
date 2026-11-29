@@ -18,6 +18,9 @@ struct TrainingSettings {
 struct TwinDisplayCounters { int set, rep; };
 // Presentation only: bridge a brief gap in an unchanged loaded session.
 inline constexpr uint64_t liveTargetDisplayMs=1500;
+// A force reading represents one physical sample, including while stationary.
+inline constexpr uint64_t liveForceFreshMs=500;
+inline constexpr int maximumCableForceTenthsLb=10000;
 // Device-reported display lifecycle. Separate from control and drop evidence.
 enum class TwinWorkoutPhase : uint8_t { Unloaded=0, Loading=1, InProgress=2, Resting=3, Unloading=4 };
 struct TrainingReport {
@@ -47,6 +50,10 @@ struct TrainingReport {
     // The combined Twin target remains unknown.
     std::optional<int> liveTargetTenthsLb;
     uint64_t liveTargetAtMs=0;
+    // Measured cable force in tenths of a pound. A Twin value sums two valid
+    // channels from the same frame. This is display evidence only.
+    std::optional<int> liveForceTenthsLb;
+    uint64_t liveForceAtMs=0;
     // Independent display feed. These counters do not imply a set boundary,
     // an active motor or permission to issue an automatic drop.
     bool separateTwinDisplayCounters=false;

@@ -102,7 +102,9 @@ void UiController::buildExtra() {
     }
     if (page_ == Screen::Live) {
         title_ = label(face_,app_.name(),width_*70/100,height_*13/100,heading); bind(title_,BackDevices); lv_label_set_long_mode(title_,LV_LABEL_LONG_DOT);
-        status_ = label(face_,"",width_*60/100,height_*22/100,medium);
+        // This compact legend must fit above the existing feedback row.
+        status_ = label(face_,"",width_*60/100,height_*21/100,
+            width_ < 400 ? &lv_font_montserrat_12 : &lv_font_montserrat_14);
         start_ = label(face_,"",width_*65/100,height_*31/100,heading);
         center_ = lv_obj_create(face_); lv_obj_remove_style_all(center_);
         lv_obj_set_size(center_,width_*76/100,height_*28/100); lv_obj_set_pos(center_,width_*12/100,height_*38/100); bind(center_,Weight);
@@ -282,18 +284,24 @@ void UiController::updateExtra() {
         const bool twinPresentation=twin && r.twinKnown && r.currentTwinRole==CurrentTwinRole::Master &&
             app_.connected() && app_.selectionReady() && app_.twinFresh() && r.twinWorkoutPresentationReady;
         text(title_,twin ? deviceNames(app_.name(),r.twinPeerName) : app_.name());
-        text(status_,"");
         const bool known=app_.fresh() && r.telemetryValid;
         const auto now=hardware_.nowMs();
         const bool liveWeightFresh=app_.fresh() && app_.readbackFresh() && r.loadStateKnown &&
             r.loaded && !r.autoLoadArmed && !r.twin && !r.twinDetected && r.twinKnown &&
             r.liveTargetTenthsLb && *r.liveTargetTenthsLb>=0 && *r.liveTargetTenthsLb<=10000 &&
             now>=r.liveTargetAtMs && now-r.liveTargetAtMs<=liveTargetDisplayMs;
-        // Round the device-reported target for the user's whole-LB display.
-        // Do not substitute measured tension, 16003, base, curve or phase math.
-        const int targetTicks=liveWeightFresh ? int(std::lround(
-            convertedWeightTicks(*r.liveTargetTenthsLb,WeightUnit::Pounds,r.unit)/10.0)) : 0;
-        largeValue(liveWeightFresh ? weightText(targetTicks,r.unit) : "--");
+        const bool forceContext=app_.connected() && app_.selectionReady() && app_.readbackFresh() &&
+            (twin ? twinPresentation : app_.fresh() && r.twinKnown && r.loadStateKnown && r.loaded && !r.autoLoadArmed);
+        const bool measuredForce=!liveWeightFresh && forceContext && r.liveForceTenthsLb &&
+            *r.liveForceTenthsLb>=0 && *r.liveForceTenthsLb<=maximumCableForceTenthsLb &&
+            now>=r.liveForceAtMs && now-r.liveForceAtMs<=liveForceFreshMs;
+        const bool liveReadoutFresh=liveWeightFresh || measuredForce;
+        // A valid standalone target keeps its existing continuity policy.
+        // Otherwise show the actual measured sample, explicitly labeled FORCE;
+        // no base, curve, movement or locally interpolated value is substituted.
+        const int readoutTenths=liveWeightFresh ? *r.liveTargetTenthsLb : measuredForce ? *r.liveForceTenthsLb : 0;
+        const int readoutTicks=int(std::lround(convertedWeightTicks(readoutTenths,WeightUnit::Pounds,r.unit)/10.0));
+        largeValue(liveReadoutFresh ? weightText(readoutTicks,r.unit) : "--");
         const auto selectedWeight=app_.weightPreview();
         text(start_,!app_.readbackFresh() ? "" : selectedWeight ?
             "SET "+weightText(*selectedWeight,r.unit)+" "+unitName(r.unit) :
@@ -304,12 +312,15 @@ void UiController::updateExtra() {
         const bool atFloor=known && r.minWeight>0 && r.settings.weight<=r.minWeight &&
             (d.mode==DropMode::Stairs ? d.step<0 : d.percent>0);
         text(nextWeight_,d.enabled ? atFloor ? "MIN "+weightText(r.minWeight,r.unit)+" "+unitName(r.unit) :
-            "NEXT "+(known ? weightText(next,r.unit) : "--") : std::string("LIVE ")+unitName(r.unit));
+            "NEXT "+(known ? weightText(next,r.unit) : "--") : std::string(measuredForce ? "FORCE " : "LIVE ")+unitName(r.unit));
         const bool dropCue=known && now<dropCueUntil_ && app_.confirmedDropWeight();
         if(dropCue) text(nextWeight_,"TARGET "+weightText(*app_.confirmedDropWeight(),r.unit)+" "+unitName(r.unit));
+        // NEXT or a still-visible TARGET cue may occupy the weight caption
+        // even after the recipe is disabled. Keep FORCE identifiable there too.
+        text(status_,measuredForce && (d.enabled || dropCue) ? std::string("FORCE ")+unitName(r.unit) : "");
         // A confirmed target cue belongs to TARGET, not the actual load number:
         // the target acknowledgement does not prove cable resistance changed.
-        style::set_text_color(weight_,lv_color_hex(liveWeightFresh ? white : dim),0);
+        style::set_text_color(weight_,lv_color_hex(liveReadoutFresh ? white : dim),0);
         style::set_text_color(nextWeight_,lv_color_hex(dropCue ? accent() : 0xf5f8ff),0);
         const auto counters=app_.displayCounters();
         text(liveValues_[0],counters.set ? std::to_string(*counters.set) : "--");
@@ -320,7 +331,7 @@ void UiController::updateExtra() {
         text(message_,!app_.fresh() && !twinPresentation ? "State unavailable" :
             r.loadStateKnown && r.autoLoadArmed && feedback.empty() ? "Auto Load / tap to cancel" :
             twin ? feedback :
-            !liveWeightFresh ? (feedback.empty() ? "Waiting for live load" : feedback) :
+            !liveReadoutFresh ? (feedback.empty() ? "Waiting for live load" : feedback) :
             !known && !autoLiveAwaitingSet_ && feedback.empty() ? "Rep data unavailable" : feedback);
         const auto remaining=app_.restPauseRemainingPermille();
         if(remaining) {

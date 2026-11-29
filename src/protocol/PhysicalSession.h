@@ -170,6 +170,7 @@ private:
     };
     struct MotorTargetRequest { uint64_t at; RuntimeTargetContext context; uint64_t phaseRevision; };
     std::optional<RuntimeTargetObservation> runtimeTarget_,singleMotorTarget_;
+    std::optional<Observed> standaloneForce_; // Measured display only, never motion/control evidence.
     uint64_t liveTargetPhaseRevision_=0;
     std::optional<MotorTargetRequest> singleMotorTargetPending_;
     std::optional<uint64_t> singleMotorTargetReadAt_;
@@ -177,7 +178,8 @@ private:
     std::optional<int> singleMotorTargetLastValue_;
     std::optional<RuntimeTargetContext> runtimeTargetContext() const;
     bool runtimeTargetCurrent(const RuntimeTargetObservation&,const RuntimeTargetContext&,uint64_t maximumAgeMs) const;
-    void clearRuntimeTargets();
+    void clearStandaloneLiveReadings();
+    void observeStandaloneForce(std::optional<int> tenthsLb);
     bool pollSingleMotorTarget();
     unsigned runtimeTargetFrames_=0;
     uint16_t runtimeTargetSource_=0;
@@ -215,6 +217,18 @@ private:
     // Uninterpreted AA81 suffix for diagnostics only. Retained across unload.
     struct TwinAa81Tail { uint16_t set,rep,word; uint64_t at; };
     std::array<std::optional<TwinAa81Tail>,2> twinAa81Tails_{};
+    struct TwinMeasuredForceContext {
+        int64_t motor,unit,base;
+        uint64_t topology;
+        bool operator==(const TwinMeasuredForceContext& other) const {
+            return motor==other.motor && unit==other.unit && base==other.base && topology==other.topology;
+        }
+    };
+    struct TwinMeasuredForceObservation { int tenthsLb; uint64_t at; TwinMeasuredForceContext context; };
+    std::optional<TwinMeasuredForceObservation> twinMeasuredForce_;
+    std::optional<TwinMeasuredForceContext> twinMeasuredForceContext() const;
+    void observeTwinMeasuredForce(int localTenthsLb,int peerTenthsLb);
+    void clearTwinMeasuredForce();
     void clearTwinDisplayTelemetry();
     unsigned twinB4CounterFrames_=0,twinAa81Seen_=0,twinAa81Decoded_=0;
     size_t twinAa81LastBytes_=0;
