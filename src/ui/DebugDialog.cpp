@@ -81,8 +81,10 @@ void UiController::sendDebugReport() {
     const auto context="firmware=" VOLTRA_VERSION " screen="+std::to_string(int(page_))+" "+app_.diagnosticState();
     std::vector<EventLog::Event> trace;
     for(auto& line:app_.bleTraceReport()) trace.push_back({hardware_.nowMs(),std::move(line)});
+    std::vector<EventLog::Event> summaries{{hardware_.nowMs(),app_.connectionDiagnostic()}};
+    if(!app_.dropDiagnostic().empty()) summaries.push_back({hardware_.nowMs(),app_.dropDiagnostic()});
     // A failed save leaves Bluetooth intact and the retry button available.
-    if(reports_->submit(events,context,trace)) {
+    if(reports_->submit(events,context,trace,summaries)) {
         debugDisconnectPending_=true;
         app_.setMaintenance(true);
         // The ordinary handoff resumes Wi-Fi after Bluetooth. When the radio

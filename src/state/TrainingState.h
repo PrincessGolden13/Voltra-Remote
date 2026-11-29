@@ -75,6 +75,10 @@ struct TrainingReport {
     // Explicit base-only dial edits while loaded and idle. Separate from the
     // automatic drop capability; a paired source must observe both channels.
     bool manualLiveWeightSupported=false;
+    // Native Primary base-only Stairs path. Endpoint qualification is separate
+    // from this stable capability; it never enables Twin Rest Pause or loading.
+    bool twinStairsSupported=false;
+    bool twinStairsFirstPull=false; // Fresh authorized phase1/raw rep0, moving.
     // Device-confirmed hold-still Auto Unload delay. Zero disables that trigger;
     // absent means unavailable. The remote never changes this configuration.
     std::optional<int> autoUnloadHoldSeconds;
