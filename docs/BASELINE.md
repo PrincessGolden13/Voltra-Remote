@@ -1,5 +1,17 @@
 # Foundation baseline
 
+## November 29 v0.4.30 Live measured force and Twin Auto Load
+
+- Live uses measured cable force in standalone and Twin. Twin adds two valid
+  channels of the same packet. The remote requests 50 Hz telemetry and Live
+  uses partial redraws for changed measurements.
+- Twin Auto Load shows the received countdown and a first-rep prompt. The
+  observed post-Auto transition keeps verified workout presentation available
+  through rest and unload. [Report and protocol evidence](TWIN_AUTO_AND_LIVE_2026_11_29.md)
+- Published release 462692512 as latest. The public manifest and image match
+  the reviewed release. Actual physical cadence and Twin Auto Load timing
+  remain unverified. [Validation](TESTING.md) · [Release](https://github.com/PrincessGolden13/Voltra-Remote/releases/tag/v0.4.30)
+
 ## November 28 v0.4.29 standalone Live cadence
 
 - A confirmed standalone motor-target fallback can read every 180 ms when

@@ -40,6 +40,19 @@ cadence, countdown values and set transitions on the physical pair remain
 unverified.
 [Report and protocol evidence](TWIN_AUTO_AND_LIVE_2026_11_29.md)
 
+[PR CI46313464995](https://github.com/PrincessGolden13/Voltra-Remote/actions/runs/46313464995)
+at ec783b9d and [tag CI46313973664](https://github.com/PrincessGolden13/Voltra-Remote/actions/runs/46313973664)
+at 228e7314 passed. Artifact IDs 15330444946 and 15331325869. Both tagged
+images match the reviewed PR byte for byte. Normal has 2,100,288 bytes,
+SHA-256 `f3ca747d7eb6c83dc76e63e0b3ba5e39cc5a131d5caf973594b548f618b02580`.
+Descriptors, manifest, USB layout, backend isolation, NVS and rollback hooks,
+release notes and four release assets passed independent validation.
+
+Release 462692512 became latest at 2026-11-29 21:50:47 UTC. The public
+manifest and pinned image match the tagged bytes. Receipts are in ignored
+`build/review-v0430`, `build/review-v0430-tag` and
+`build/published-v0430/verification.json`.
+
 ## November 28 v0.4.29 standalone Live cadence
 
 Matched mock runs compared both versions using the same changing 59–89 lb
