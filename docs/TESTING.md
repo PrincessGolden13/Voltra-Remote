@@ -1,5 +1,21 @@
 # Validation status and pending tests
 
+## November 30 v0.4.32 Twin Live and Stairs
+
+Ten paired display cases pass, including three seconds of varying idle
+readings, stationary active force, renewed movement, B4, invalid or stale
+samples, reported rest, post-Auto presentation and a confirmed Stairs readback.
+The 45 Main-screen LVGL cases pass at 360, 466 and 480 pixels. Stairs feedback
+and unload instructions fit inside the round lower edge.
+
+The integrated PhysicalSession and TrainingApplication replay reproduces
+v0.4.31's exact sequence warning before the first write. The updated path
+reduces on native reps 3 and 4, with one primary-register write and settled
+readback for each rep. A parallel replay with extended motion loss stops
+before a second write. The 17 focused Twin, 13 standalone and 6 RP app
+cases pass. Physical timing and resistance remain unverified.
+[Comparison and report evidence](TWIN_LIVE_AND_STAIRS_2026_11_30.md)
+
 ## November 29 v0.4.31 Live rest and dropsets
 
 The standalone physical-session mock replay uses the reported AA81
