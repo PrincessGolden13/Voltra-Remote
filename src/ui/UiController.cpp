@@ -1020,7 +1020,10 @@ void UiController::build() {
         style::center(presetValue_);
         stats_ = label(face_, "", width_*64/100, height_*82/100, &lv_font_montserrat_18);
         lv_obj_set_y(battery_,height_*94/100);
-        message_ = label(face_, "", width_*68/100, height_*88/100, small); color(message_, soft);
+        // Keep this single line inside the narrow lower chord of a round panel.
+        message_ = label(face_, "", width_/2, height_*88/100, small); color(message_, soft);
+        lv_label_set_long_mode(message_,LV_LABEL_LONG_DOT);
+        lv_obj_set_height(message_,lv_font_get_line_height(small));
         lv_obj_add_flag(hint_,LV_OBJ_FLAG_HIDDEN);
         // Decorative objects pass touches through to the weight target.
         autoLoadArc_=arc(face_,width_*50/100,accent());
@@ -1303,10 +1306,10 @@ void UiController::update() {
         if (counters.completedSets && counters.lastSetReps) summary = std::to_string(*counters.completedSets)+" | "+std::to_string(*counters.lastSetReps);
         if (const auto rest=app_.restSeconds()) summary += "    "+std::to_string(*rest/60)+":"+(*rest%60 < 10 ? "0" : "")+std::to_string(*rest%60);
         value(stats_,summary);
-        value(message_,!app_.fresh() ? (feedback.empty() ? detectedTwin ? "" : "State unknown / tap weight to unload" : feedback) :
-            r.autoLoadArmed ? "Auto Load armed / tap to cancel" : !feedback.empty() ? feedback :
+        value(message_,!app_.fresh() ? (feedback.empty() ? detectedTwin ? "" : "Unknown / tap to unload" : feedback) :
+            r.autoLoadArmed ? "Auto Load / tap to cancel" : !feedback.empty() ? feedback :
             preview ? "" : atMaximum ? "MAX" : "");
-        lv_obj_set_width(message_,width_*68/100);
+        lv_obj_set_width(message_,width_/2);
         lv_obj_set_y(message_,height_*88/100);
         color(message_,atMaximum && feedback.empty() ? maximumColor : soft);
         updateAutoLoadFeedback();

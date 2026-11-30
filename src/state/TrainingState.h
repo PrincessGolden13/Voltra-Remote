@@ -16,7 +16,7 @@ struct TrainingSettings {
     Modifier magic, eccentric;
 };
 struct TwinDisplayCounters { int set, rep; };
-// A force reading represents one physical sample, including while stationary.
+// Maximum age for physical force or the idle frames holding its display.
 inline constexpr uint64_t liveForceFreshMs=500;
 inline constexpr int maximumCableForceTenthsLb=10000;
 // Device-reported display lifecycle. Separate from control and drop evidence.
@@ -45,7 +45,8 @@ struct TrainingReport {
     std::optional<int> liveWeightLbs;
     uint64_t liveWeightAtMs=0;
     // Measured cable force in tenths of a pound. A Twin value sums two valid
-    // channels from the same frame. This is display evidence only.
+    // channels from the same frame. Fresh Twin idle frames can hold the last
+    // return's display value. This is display evidence only.
     std::optional<int> liveForceTenthsLb;
     uint64_t liveForceAtMs=0;
     // Independent display feed. These counters do not imply a set boundary,

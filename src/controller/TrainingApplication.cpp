@@ -1412,6 +1412,13 @@ void TrainingApplication::runDrops(const TrainingReport& r) {
         }
     }
     if(!motionFresh) {
+        const bool twinReadbackHandoff=r.twin && d.mode==DropMode::Stairs &&
+            ((dropTarget_ && pending()) ||
+             (twinDropReadbackAt_ && now_>=*twinDropReadbackAt_ && now_-*twinDropReadbackAt_<=motionFreshMs));
+        // A reported base change invalidates the old Twin motion context.
+        // The backend owns the pending confirmation or cancellation. After
+        // matching readback, wait only one motion window for new evidence.
+        if(twinReadbackHandoff) return;
         if(d.mode==DropMode::RestPause) {
             // A short stream gap pauses RP instead of permanently disabling it.
             // Never accrue hold time through the gap. Require fresh movement
@@ -1425,6 +1432,11 @@ void TrainingApplication::runDrops(const TrainingReport& r) {
     }
     running_=!waitingForDropSet_;
     const bool newRep=r.repRevision!=repRevision_;
+    if(r.twin && !repSet_ && r.twinStairsFirstPull && r.setNumber) {
+        // An actual initial pull establishes the zero baseline even if the
+        // machine reported In Progress before the first post-load app tick.
+        repSet_=r.setNumber;
+    }
     // A confirmed Twin base change can start a separate statistics segment.
     // Rebase only after observing its actual first moving, zero-count sample.
     if(r.twin && twinDropReadbackAt_ && !newRep && r.twinStairsFirstPull &&
@@ -1435,11 +1447,26 @@ void TrainingApplication::runDrops(const TrainingReport& r) {
     if(newRep) {
         twinDropReadbackAt_.reset();
         repRevision_=r.repRevision;
-        if(d.mode==DropMode::Stairs && ((repSet_ && r.repSet!=repSet_) || r.completedRep<lastRep_ || r.completedRep>lastRep_+1 ||
-           now_<r.repAtMs || now_-r.repAtMs>repFreshMs)) {
-            stopDrops("Rep sequence changed; drops stopped");return;
+        const bool firstTwinEndpoint=r.twin && !repSet_ && !lastRep_ && r.repSet && r.completedRep>0 &&
+            r.setActive==true && r.completedRepWindow && r.repActive==false && !r.moving &&
+            r.setNumber==r.repSet && r.rep==r.completedRep;
+        const bool changedSet=repSet_ && r.repSet!=repSet_;
+        const bool reversed=r.completedRep<lastRep_;
+        const bool gap=r.completedRep>lastRep_+1 && !firstTwinEndpoint;
+        const bool stale=now_<r.repAtMs || now_-r.repAtMs>repFreshMs;
+        if(d.mode==DropMode::Stairs && (changedSet || reversed || gap || stale)) {
+            if(r.twin) {
+                const auto setText=[](std::optional<int> set) { return set ? std::to_string(*set) : "?"; };
+                const char* reason=changedSet ? "set changed" : reversed ? "counter regressed" : gap ? "counter gap" : "stale endpoint";
+                stopDrops("Stairs paused",std::string(reason)+" "+setText(repSet_)+"/"+std::to_string(lastRep_)+
+                    " -> "+setText(r.repSet)+"/"+std::to_string(r.completedRep));
+            } else stopDrops("Rep sequence changed; drops stopped");
+            return;
         }
-        completed=r.completedRep==lastRep_+1;
+        // Without a prior count, only the adapter's independently qualified
+        // current endpoint can establish the baseline and request one drop.
+        if(firstTwinEndpoint) {waitingForDropSet_=false;running_=true;}
+        completed=firstTwinEndpoint || r.completedRep==lastRep_+1;
         repSet_=r.repSet;lastRep_=r.completedRep;
     }
     if (dropTarget_) {

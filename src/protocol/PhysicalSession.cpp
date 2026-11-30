@@ -593,7 +593,7 @@ void PhysicalSession::clearTwinDisplayTelemetry() {
     twinIdleSettingProbed_=false;twinIdleSettingRequest_.reset();twinIdleSetting_.reset();
 }
 void PhysicalSession::clearTwinMeasuredForce() {
-    twinMeasuredForce_.reset();
+    twinMeasuredForce_.reset();twinReturnForce_.reset();
 }
 std::optional<PhysicalSession::TwinMeasuredForceContext> PhysicalSession::twinMeasuredForceContext() const {
     if(readOnlyProbe_ || workoutExitCheck_ || !primaryTwinFresh() || now_<=twinTopologyAt_ || fresh(workout)!=1 ||
@@ -621,6 +621,24 @@ void PhysicalSession::observeTwinMeasuredForce(int localTenthsLb,int peerTenthsL
     }
     twinMeasuredForce_=TwinMeasuredForceObservation{localTenthsLb+peerTenthsLb,now_,*context};
     traceLiveForce();
+}
+void PhysicalSession::observeTwinReturnForce(const TwinDisplayCounters& count,uint8_t phase,const Bytes& p) {
+    // Associate the last measured return with its native rep. Hold that
+    // readout while fresh idle frames still describe the same paired return.
+    // A stationary sample during an active phase continues to update Live.
+    if(!twinMeasuredForce_ || u16(p,13)==0xffff || u16(p,48)==0xffff) {
+        twinReturnForce_.reset();return;
+    }
+    if(phase==3) {twinReturnForce_=twinMeasuredForce_;return;}
+    if(phase==0 && twinReturnForce_ && twinAa81Counters_ && twinRepPhase_ &&
+       twinAa81Counters_->value.set==count.set && twinAa81Counters_->value.rep==count.rep &&
+       (twinRepPhase_->value==3 || twinRepPhase_->value==0) &&
+       twinReturnForce_->context==twinMeasuredForce_->context && now_>=twinReturnForce_->at &&
+       now_-twinReturnForce_->at<=liveForceFreshMs &&
+       int16_t(u16(p,15))<=stationarySpeedMmPerSec && int16_t(u16(p,50))<=stationarySpeedMmPerSec) {
+        // Timestamp of the fresh idle evidence, not a new force measurement.
+        twinReturnForce_->at=now_;
+    } else twinReturnForce_.reset();
 }
 bool PhysicalSession::twinCounterContext() const {
     return !readOnlyProbe_ && primaryTwinFresh() && report_.loadStateKnown && report_.loaded &&
@@ -1063,6 +1081,9 @@ void PhysicalSession::apply(const Frame& f) {
     if(f.command==0xb4) {
         if(const auto sample=decodeTwinRuntime(f)) {
             observeTwinMeasuredForce(sample->localForceTenthsLb,sample->peerForceTenthsLb);
+            if(twinRepPhase_ && twinRepPhase_->value==0 &&
+               (sample->localVelocityMmPerSecond>stationarySpeedMmPerSec ||
+                sample->peerVelocityMmPerSecond>stationarySpeedMmPerSec)) twinReturnForce_.reset();
             const bool usable=sample->localForceTenthsLb<=maximumCableForceTenthsLb &&
                 sample->peerForceTenthsLb<=maximumCableForceTenthsLb &&
                 sample->localForceTenthsLb+sample->peerForceTenthsLb<=maximumCableForceTenthsLb &&
@@ -1288,8 +1309,18 @@ void PhysicalSession::apply(const Frame& f) {
             pair.first==otaState || pair.first==maxForce || pair.first==twin || pair.first==remoteCoworker || pair.first==pairedDevice;
         if(changed && controlContext) {
             if(twinStairsIntent_) cancelWrites("Drop stopped: device changed");
-            if(twinObserved_) clearTwinStairsBoundary();
-            if(twinObserved_) clearTwinMeasuredForce();
+            if(twinObserved_) {
+                clearTwinStairsBoundary();
+                const bool dropBase=pair.first==base && waitingWrite_ &&
+                    waitingWrite_->first==base && waitingWrite_->second==pair.second;
+                if(twinStairsDispatched_ && twinReturnForce_ && twinRepPhase_ && twinRepPhase_->value==0 &&
+                   (dropBase || pair.first==chains || pair.first==eccentric)) {
+                    // A drop follows the return. Its base and derived amounts
+                    // don't change the measurement displayed at that return.
+                    twinMeasuredForce_.reset();
+                    if(dropBase) twinReturnForce_->context.base=pair.second;
+                } else clearTwinMeasuredForce();
+            }
             clearRepBoundary();
             if(automaticWeightWindow_) cancelWrites("Drop stopped: device changed");
         }
@@ -1406,8 +1437,9 @@ void PhysicalSession::applyTelemetry(const Frame& f) {
             observeTwinStairsMotion(f);
             ++twinAa81Decoded_;
             if(displayContext) {
-                twinAa81Counters_=TimedTwinCounters{{counters->set,counters->rep},now_};
+                const TwinDisplayCounters count{counters->set,counters->rep};
                 if(!twinWorkoutPhase_ || twinWorkoutPhase_==TwinWorkoutPhase::InProgress) {
+                    observeTwinReturnForce(count,counters->phase,p);
                     const bool motionFresh=pairedMotion_ && motionAt_ && now_>=motionAt_ &&
                         now_-motionAt_<=motionFreshMs;
                     const bool moving=motionFresh && (std::abs(motionVelocity_)>stationarySpeedMmPerSec ||
@@ -1418,6 +1450,7 @@ void PhysicalSession::applyTelemetry(const Frame& f) {
                     twinRepPhase_=Observed{counters->phase,now_};
                     if(counters->phase==1 || counters->phase==3) twinAutoFirstRepPending_=false;
                 }
+                twinAa81Counters_=TimedTwinCounters{count,now_};
                 // Albert c4f2884 notes an optional two-byte Twin trailer.
                 // The exact 68-byte Steven profile is validated above, but
                 // its last word is not confirmed as a target or in any unit.
@@ -1812,11 +1845,16 @@ TrainingReport PhysicalSession::trainingReport() const {
         result.liveForceTenthsLb=int(standaloneForce_->value);
         result.liveForceAtMs=standaloneForce_->at;
     }
-    if(const auto context=twinMeasuredForceContext(); context && twinMeasuredForce_ &&
-       twinMeasuredForce_->context==*context && now_>=twinMeasuredForce_->at &&
-       now_-twinMeasuredForce_->at<=liveForceFreshMs) {
-        result.liveForceTenthsLb=twinMeasuredForce_->tenthsLb;
-        result.liveForceAtMs=twinMeasuredForce_->at;
+    if(const auto context=twinMeasuredForceContext()) {
+        const auto current=[&](const auto& reading) {
+            return reading && reading->context==*context && now_>=reading->at && now_-reading->at<=liveForceFreshMs;
+        };
+        const auto& reading=twinRepPhase_ && twinRepPhase_->value==0 && current(twinReturnForce_)
+            ? twinReturnForce_ : twinMeasuredForce_;
+        if(current(reading)) {
+            result.liveForceTenthsLb=reading->tenthsLb;
+            result.liveForceAtMs=reading->at;
+        }
     }
     result.autoLoadSupported=result.autoLoadSupported && autoLoadConfigurationReady();
     if(const auto* counters=twinCountersForDisplay()) result.twinDisplayCounters=counters->value;
@@ -2290,10 +2328,14 @@ void PhysicalSession::tick(uint64_t now) {
         if(!context || !(twinStairsMotion_->context==*context) || now_<twinStairsMotion_->at ||
            now_-twinStairsMotion_->at>motionFreshMs) clearTwinStairsBoundary();
     }
-    if(twinMeasuredForce_) {
+    if(twinMeasuredForce_ || twinReturnForce_) {
         const auto context=twinMeasuredForceContext();
-        if(!context || !(twinMeasuredForce_->context==*context) || now_<twinMeasuredForce_->at ||
-           now_-twinMeasuredForce_->at>liveForceFreshMs) clearTwinMeasuredForce();
+        const auto expired=[&](const auto& reading) {
+            return reading && (!context || !(reading->context==*context) || now_<reading->at ||
+                now_-reading->at>liveForceFreshMs);
+        };
+        if(expired(twinMeasuredForce_)) clearTwinMeasuredForce();
+        else if(expired(twinReturnForce_)) twinReturnForce_.reset();
     }
     if(standaloneForce_ && (now_<standaloneForce_->at || now_-standaloneForce_->at>liveForceFreshMs ||
        !standaloneForceContext())) standaloneForce_.reset();

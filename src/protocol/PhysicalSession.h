@@ -167,9 +167,10 @@ private:
         }
     };
     struct TwinMeasuredForceObservation { int tenthsLb; uint64_t at; TwinMeasuredForceContext context; };
-    std::optional<TwinMeasuredForceObservation> twinMeasuredForce_;
+    std::optional<TwinMeasuredForceObservation> twinMeasuredForce_,twinReturnForce_;
     std::optional<TwinMeasuredForceContext> twinMeasuredForceContext() const;
     void observeTwinMeasuredForce(int localTenthsLb,int peerTenthsLb);
+    void observeTwinReturnForce(const TwinDisplayCounters&,uint8_t phase,const Bytes&);
     void clearTwinMeasuredForce();
     // Twin Stairs uses its own exact AA81 pair and AA82 return evidence. It
     // never promotes display force, Auto presentation or B4 counters to a rep.
