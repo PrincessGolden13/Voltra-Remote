@@ -1,5 +1,19 @@
 # Foundation baseline
 
+## November 30 v0.4.32 Twin Live and Stairs
+
+- Twin Live holds the last measured return through fresh same-rep idle
+  observations. Active force continues to update. The verified device rest
+  or unload ends the Live readout.
+- Twin Stairs accepts the first fully verified native endpoint after an
+  uninitialized counter and allows fresh motion to resume after confirmed
+  readback. One step per eligible rep. Main shows **Stairs paused** with
+  the reason and counters in debug reports.
+  [Source comparison and evidence](TWIN_LIVE_AND_STAIRS_2026_11_30.md)
+- Release 462784283 is latest. The public manifest and image match the
+  reviewed tag. Timing and resistance on the physical pair remain open.
+  [Validation](TESTING.md) · [Release](https://github.com/PrincessGolden13/Voltra-Remote/releases/tag/v0.4.32)
+
 ## November 29 v0.4.31 Live rest and dropsets
 
 - Live uses a short unit label and clears at confirmed standalone cable home

@@ -13,8 +13,8 @@ branches at the listed commits.
 
 | Hardware remote | Stars | Weight readout |
 | --- | --- | --- |
-| Omar Shahine | 11 | Confirmed base and dial target. The firmware uses rep phase for status. [Source](https://github.com/omarshahine/voltra-knob/blob/1ec6bded08783d695f1cb9b7cb3ec7a1f3722e5b/firmware/VoltraKnob/VoltraKnob.ino#L53-L103) |
-| Kirby | 8 | Standalone AA81 cable force during active rep phases when an accessory is active. The configured base remains at idle. [Source](https://github.com/kirby6365/voltra_remote/blob/8e1ea1cb752acd3108c61f1a502b63978a172832/src/ui/ui.cpp#L628-L670) |
+| Omar Shahine | 11 | Confirmed base and dial target. The display also includes a rep count. [Source](https://github.com/omarshahine/voltra-knob/blob/1ec6bded08783d695f1cb9b7cb3ec7a1f3722e5b/firmware/VoltraKnob/VoltraKnob.ino#L53-L103) |
+| Kirby | 8 | Standalone AA81 cable force during active rep phases when an accessory is active. The configured base remains at idle. [Source](https://github.com/kirby6365/voltra_remote/blob/8e1ea1cb752acd3108c61f1a502b63978a172832/src/ui/ui.cpp#L584-L670) |
 | Ryan Markoff | 5 | Configured base or requested dial target. AA82 counts and timing drive recipes independently. [Source](https://github.com/RyanMarkoff-eaton/voltra-diy-remote/blob/dff6227ddbc9bb1767698898e166b1ff019ad18f/src/main.cpp#L675-L685) |
 
 Albert's Twin remote provides an additional check. It requires fresh

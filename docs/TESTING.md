@@ -2,9 +2,11 @@
 
 ## November 30 v0.4.32 Twin Live and Stairs
 
-Ten paired display cases pass, including three seconds of varying idle
+Eleven paired display cases pass, including three seconds of varying idle
 readings, stationary active force, renewed movement, B4, invalid or stale
 samples, reported rest, post-Auto presentation and a confirmed Stairs readback.
+Expired core readback cannot revive a held display. All 63 existing protocol,
+Twin Stairs, lifecycle and countdown cases pass on the final source.
 The 45 Main-screen LVGL cases pass at 360, 466 and 480 pixels. Stairs feedback
 and unload instructions fit inside the round lower edge.
 
@@ -15,6 +17,19 @@ readback for each rep. A parallel replay with extended motion loss stops
 before a second write. The 17 focused Twin, 13 standalone and 6 RP app
 cases pass. Physical timing and resistance remain unverified.
 [Comparison and report evidence](TWIN_LIVE_AND_STAIRS_2026_11_30.md)
+
+[PR CI46329201326](https://github.com/PrincessGolden13/Voltra-Remote/actions/runs/46329201326)
+at e7aef5f0 and [tag CI46329728795](https://github.com/PrincessGolden13/Voltra-Remote/actions/runs/46329728795)
+at 21eff85a passed. Artifact IDs 15336769182 and 15337163425. Normal and
+Simulator match byte for byte across both builds. Normal has 2,115,168 bytes,
+SHA-256 `031b8f9d9bf8158b4704034b9fe80f28cce619077fbd9d2ffd6b9a5744632075`.
+Descriptors, manifest, USB layout, backend isolation, NVS and rollback hooks,
+notes and all four release assets passed independent checks.
+
+Release 462784283 became latest at 2026-11-30 00:39:45 UTC. The public
+manifest and pinned image match the tag. Receipts are in ignored
+`build/review-v0432`, `build/review-v0432-tag` and
+`build/published-v0432/verification.json`.
 
 ## November 29 v0.4.31 Live rest and dropsets
 
