@@ -2328,10 +2328,14 @@ void PhysicalSession::tick(uint64_t now) {
         if(!context || !(twinStairsMotion_->context==*context) || now_<twinStairsMotion_->at ||
            now_-twinStairsMotion_->at>motionFreshMs) clearTwinStairsBoundary();
     }
-    if(twinMeasuredForce_) {
+    if(twinMeasuredForce_ || twinReturnForce_) {
         const auto context=twinMeasuredForceContext();
-        if(!context || !(twinMeasuredForce_->context==*context) || now_<twinMeasuredForce_->at ||
-           now_-twinMeasuredForce_->at>liveForceFreshMs) clearTwinMeasuredForce();
+        const auto expired=[&](const auto& reading) {
+            return reading && (!context || !(reading->context==*context) || now_<reading->at ||
+                now_-reading->at>liveForceFreshMs);
+        };
+        if(expired(twinMeasuredForce_)) clearTwinMeasuredForce();
+        else if(expired(twinReturnForce_)) twinReturnForce_.reset();
     }
     if(standaloneForce_ && (now_<standaloneForce_->at || now_-standaloneForce_->at>liveForceFreshMs ||
        !standaloneForceContext())) standaloneForce_.reset();
